@@ -110,6 +110,7 @@ struct RenderState {
   std::string name = "render";
   double prompt_ms = 0, sheet_ms = 0, guide_ms = 0, sound_ms = 0, keyframe_ms = 0, upscale_ms = 0;
   std::size_t dit_peak_bytes = 0;
+  int dit_resident_blocks = model::block_count;
 };
 
 struct DitReloadSpec {

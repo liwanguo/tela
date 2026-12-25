@@ -540,7 +540,7 @@ void emit_summary(const model::Model& model, const tela_inputs& in, RenderState&
   if (!in.request) line.encode_s = out.encode_ms / 1000.0, line.decode_s = out.decode_ms / 1000.0, line.vae = decoded.vae_label;
   notice(engine::render_line(line));
   perf::state().emit({
-      .streamed_blocks = model::block_count - model.resident_blocks,
+      .streamed_blocks = model::block_count - s.dit_resident_blocks,
       .total_blocks = model::block_count,
       .cc = model.profile.facts.cc,
       .enc_ms = in.request ? 0.0 : out.encode_ms,
@@ -1087,23 +1087,22 @@ class H3Pipeline final : public engine::Pipeline {
     const gpu::EvictionPlan ep = gpu::pick_evictions(snap, stages, incoming, options_.device);
     const auto picked = [&](std::uint32_t id) { return std::ranges::find(ep.stage_ids, id) != ep.stage_ids.end(); };
     if (picked(3u)) {
-      const std::size_t park_need = vram::sat_add(need_host, mapped);
-      std::vector<gpu::PhaseCost> pc{{phase, 0, {gpu::ResourceKind::ram, 0}, park_need, 0},
-                                     {phase, 1, {gpu::ResourceKind::commit, 0}, park_need, 0}};
-      if (hcap.cgroup_available_bytes) pc.push_back({phase, 2, {gpu::ResourceKind::cgroup, 0}, park_need, 0});
-      const bool can_park = !options_.is_oneshot && static_cast<bool>(gpu::plan_memory(snap, pc));
-      if (can_park && need_vram > 0)
-        models::h3::ensure_vram(model_, options_.device, options_.vram_budget_bytes, stream, need_vram, std::size_t(256) << 20, reason);
-      else evict_dit_for_reload(stream, reason);
-    } else if (!ep.stage_ids.empty()) {
-      if (picked(0u)) {
+      if (options_.is_oneshot && phase == gpu::Phase::decode) {
         if (stream) gpu::sync_setup(stream);
-        model_.liteca_cache.reset(), model_.arena.release();
+        clear_model_state(model_, false), is_ready_ = false;
+      } else {
+        const std::size_t pn = vram::sat_add(need_host, mapped);
+        std::vector<gpu::PhaseCost> pc{{phase, 0, {gpu::ResourceKind::ram, 0}, pn, 0}, {phase, 1, {gpu::ResourceKind::commit, 0}, pn, 0}};
+        if (hcap.cgroup_available_bytes) pc.push_back({phase, 2, {gpu::ResourceKind::cgroup, 0}, pn, 0});
+        if (!options_.is_oneshot && need_vram > 0 && static_cast<bool>(gpu::plan_memory(snap, pc)))
+          models::h3::ensure_vram(model_, options_.device, options_.vram_budget_bytes, stream, need_vram, std::size_t(256) << 20, reason);
+        else evict_dit_for_reload(stream, reason);
       }
+    } else if (!ep.stage_ids.empty()) {
+      if (picked(0u)) { if (stream) gpu::sync_setup(stream); model_.liteca_cache.reset(), model_.arena.release(); }
       if (picked(1u) || picked(2u)) {
         if (need_host > 0) evict_dit_for_reload(stream, reason);
-        else if (need_vram > 0)
-          models::h3::ensure_vram(model_, options_.device, options_.vram_budget_bytes, stream, need_vram, std::size_t(256) << 20, reason);
+        else if (need_vram > 0) models::h3::ensure_vram(model_, options_.device, options_.vram_budget_bytes, stream, need_vram, std::size_t(256) << 20, reason);
       }
     }
   }
@@ -1301,6 +1300,7 @@ class H3Pipeline final : public engine::Pipeline {
       hessian_cap->finalize(stream);
       log("hessian", std::format("finalized Hessians in {}", options_.capture_hessians.string()));
     }
+    s.dit_resident_blocks = model_.resident_blocks;
     s.dit_peak_bytes = std::max({s.dit_peak_bytes, mapped_vram_bytes(model_), engine::current_vram_used_bytes(options_.device)});
     return dit_res;
   }
