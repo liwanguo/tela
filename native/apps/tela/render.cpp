@@ -674,12 +674,6 @@ void run_clips(const RenderCli& cli) {
   const engine::ModelSpec live_spec = engine::active_model_spec(engine.handle);
   const std::optional<engine::ModelSpec> live_up_spec = engine::active_upscaler_spec(engine.handle);
   const fs::path remux_src = dub_source_video(cli.spec.options);
-  const bool can_stream_source =
-      live_spec.supports_streaming_source && !is_image_out && !is_latent_out && has_single_video_guide;
-  const bool can_stream_sink =
-      (live_up_spec ? live_up_spec->supports_streaming_sink : live_spec.supports_streaming_sink) &&
-      !is_image_out && !is_latent_out && remux_src.empty();
-
   tela_output_spec init_spec{};
   tela_get_output_spec(engine.handle, &init_spec);
   const double model_fps = init_spec.fps > 0.f ? double(init_spec.fps) : 24.0;
@@ -689,6 +683,12 @@ void run_clips(const RenderCli& cli) {
                              : resolve_frames_for_fps(cli.spec, model_fps);
   if (is_image_out && eff_frames > 1)
     throw std::runtime_error("image output " + cli.output.string() + " requires --frames 1");
+  const bool can_stream_source =
+      live_spec.supports_streaming_source && !is_image_out && !is_latent_out && has_single_video_guide;
+  const bool can_stream_sink =
+      (live_up_spec ? live_up_spec->supports_streaming_sink : live_spec.supports_streaming_sink) &&
+      !is_image_out && !is_latent_out && remux_src.empty() && eff_frames != 1 && !image_only_model &&
+      live_spec.supports_video;
 
   LoadedRefs init = init_fut.get();
   std::future<void> pending_write;
@@ -738,16 +738,38 @@ void run_clips(const RenderCli& cli) {
         engine::VideoWriterOptions base_opts;
         std::shared_ptr<output_name::ReservedPath> reserved;
         std::optional<engine::VideoWriter> writer;
+        bool image_mode = false;
+        int img_w = 0, img_h = 0, img_frames = 0;
+        std::string img_meta;
         void open(int w, int h, int expected_frames, double fps, const engine::VideoAudioSource& audio,
                   int fps_num, int fps_den) override {
           reserved = std::make_shared<output_name::ReservedPath>(reserve_fn(w, h, expected_frames));
+          const std::string meta_json = metadata_fn ? metadata_fn(w, h, expected_frames) : std::string{};
+          if (expected_frames == 1 && is_image_output_ext(reserved->path())) {
+            image_mode = true, img_w = w, img_h = h, img_frames = 0, img_meta = meta_json;
+            return;
+          }
           engine::VideoWriterOptions wopts = base_opts;
-          if (metadata_fn) wopts.metadata_comment = metadata_fn(w, h, expected_frames);
+          wopts.metadata_comment = meta_json;
           writer.emplace(reserved->path(), std::move(wopts));
           writer->open(w, h, expected_frames, fps, audio, fps_num, fps_den);
         }
-        void write_frame(const std::uint8_t* rgb) override { writer->write_frame(rgb); }
+        void write_frame(const std::uint8_t* rgb) override {
+          if (image_mode) {
+            if (!rgb) throw std::runtime_error("DeferredCliVideoSink: null image frame");
+            if (++img_frames > 1) throw std::runtime_error("DeferredCliVideoSink: image output received >1 frame");
+            tela_outputs view{};
+            view.frames = rgb, view.frame_count = 1, view.width = img_w, view.height = img_h;
+            engine::write_image(view, reserved->path(), img_meta);
+            return;
+          }
+          writer->write_frame(rgb);
+        }
         void finish() override {
+          if (image_mode) {
+            if (img_frames != 1) throw std::runtime_error("DeferredCliVideoSink: image output wrote 0 frames");
+            return;
+          }
           if (writer) writer->finish();
         }
       };

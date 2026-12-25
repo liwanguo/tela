@@ -6,7 +6,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -58,6 +60,31 @@ void test_headroom_and_synthetic_commit_cap() {
     require(ferr.find(family_label) != std::string::npos && ferr.find("GiB") != std::string::npos,
             std::string("3898x3840x2160 rejected on ") + family_label + ": " + ferr);
   }
+
+  // BUG-1 regression: budget_cap_bytes + live_snapshot with owned_bytes > 0 and process_rss_bytes >= owned_bytes
+  // must use max(owned_bytes, process_rss_bytes), NEVER double-counting owned_bytes + process_rss_bytes.
+  const std::size_t budget = 16 * GiB;
+  const std::size_t reserve16 = os::host_reserve_bytes(budget);
+  const std::size_t rss = 6 * GiB;
+  const std::size_t owned = 5 * GiB;
+  const std::size_t expected_headroom = budget - reserve16 - rss;
+  const gpu::Snapshot live{
+      .limits = {
+          {{gpu::ResourceKind::ram, 0}, {.free_bytes = 24 * GiB, .floor_bytes = reserve16, .owned_bytes = owned}, true, false},
+          {{gpu::ResourceKind::commit, 0}, {.free_bytes = 24 * GiB, .floor_bytes = reserve16, .owned_bytes = owned}, true, false},
+      },
+  };
+  gpu::verify_host_fit(expected_headroom, "no_double_count_fit", host32, budget, &live, std::nullopt, rss);
+  const std::string over = error_of([&] {
+    gpu::verify_host_fit(expected_headroom + (std::size_t(1) << 20), "no_double_count_over", host32, budget, &live,
+                         std::nullopt, rss);
+  });
+  require(over.find("no_double_count_over") != std::string::npos && over.find("--ram-budget") != std::string::npos,
+          "exceeding max(owned, rss) cap must fail cleanly: " + over);
+  // Headroom must NOT be double-subtracted (must exceed budget - reserve - rss - owned).
+  const std::string over_double = std::format("{:.2f} GiB headroom", double(expected_headroom) / double(GiB));
+  require(over.find(over_double) != std::string::npos,
+          "formatted headroom must use max(owned, observed), expected '" + over_double + "' in: " + over);
 }
 
 void test_ram_budget_and_streaming_differential() {

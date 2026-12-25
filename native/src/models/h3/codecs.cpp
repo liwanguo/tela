@@ -19,6 +19,7 @@
 #include "models/h3/video_vae.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -134,21 +135,23 @@ SoundWaves resample_sound_waves(std::span<const tela_video> guides, std::span<co
 }
 
 std::size_t estimate_preload_host_bytes(const CodecPaths& paths, std::size_t text_bytes) noexcept {
-  auto exists = [](const fs::path& p) noexcept {
+  auto file_bytes = [](const fs::path& p) noexcept -> std::size_t {
     std::error_code ec;
-    return !p.empty() && fs::exists(p, ec) && !ec;
+    const auto sz = p.empty() ? 0u : fs::file_size(p, ec);
+    return ec ? 0u : std::size_t(sz);
   };
   std::size_t total = text_bytes;
   if (paths.is_image_model) {
-    if (exists(paths.image_vae)) {
-      try { total = vram::sat_add(total, vae::ImageDecoder::host_bytes(paths.image_vae)); } catch (...) {}
-    } else if (exists(paths.video_vae_decode)) {
-      total = vram::sat_add(total, vae::Decoder::host_bytes(paths.vae_decode_precision));
+    if (file_bytes(paths.image_vae) > 0) {
+      try { return vram::sat_add(total, vae::ImageDecoder::host_bytes(paths.image_vae)); } catch (...) {}
+    } else if (file_bytes(paths.video_vae_decode) > 0) {
+      return vram::sat_add(total, vae::Decoder::host_bytes(paths.vae_decode_precision));
     }
     return total;
   }
-  if (exists(paths.video_vae_decode)) total = vram::sat_add(total, vae::Decoder::host_bytes(paths.vae_decode_precision));
-  if (exists(paths.audio_vae)) total = vram::sat_add(total, audio_vae::decode_weight_bytes());
+  total = vram::sat_add(total, file_bytes(paths.video_vae));
+  if (file_bytes(paths.video_vae_decode) > 0) total = vram::sat_add(total, vae::Decoder::host_bytes(paths.vae_decode_precision));
+  if (file_bytes(paths.audio_vae) > 0) total = vram::sat_add(total, audio_vae::decode_weight_bytes());
   return total;
 }
 

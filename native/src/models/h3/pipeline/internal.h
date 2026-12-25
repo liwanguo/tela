@@ -140,8 +140,8 @@ void composite_canvas(const CanvasState& canvas, const engine::MaskSpec& mask, e
 class CanvasCompositeSink final : public engine::FrameSink {
  public:
   CanvasCompositeSink(engine::FrameSink& inner, const CanvasState& canvas, const engine::MaskSpec& mask,
-                      bool enabled = true, std::vector<std::uint8_t>* mid_frame_rgb = nullptr) noexcept
-      : inner_(inner), canvas_(canvas), mask_(mask), enabled_(enabled), mid_frame_rgb_(mid_frame_rgb) {}
+                      std::vector<std::uint8_t>* mid_frame_rgb = nullptr) noexcept
+      : inner_(inner), canvas_(canvas), mask_(mask), mid_frame_rgb_(mid_frame_rgb) {}
 
   void open(int width, int height, int expected_frames, double fps, const engine::VideoAudioSource& audio = {},
             int fps_num = 0, int fps_den = 0) override;
@@ -158,7 +158,6 @@ class CanvasCompositeSink final : public engine::FrameSink {
   engine::FrameSink& inner_;
   const CanvasState& canvas_;
   engine::MaskSpec mask_;
-  bool enabled_ = true;
   std::vector<std::uint8_t>* mid_frame_rgb_ = nullptr;
   std::vector<std::uint8_t> scratch_;
   std::vector<float> adjusted_audio_;

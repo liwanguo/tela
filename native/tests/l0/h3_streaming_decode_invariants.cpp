@@ -30,6 +30,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -213,6 +214,7 @@ void test_streaming_rgb_audio_parity_and_cancel_unwind(const fs::path& vae_path,
   dec->release_gpu();
   arena.release();
   CUDA_CHECK(cudaStreamSynchronize(stream));
+  const std::size_t used_before = cuda::self_used_bytes();
   const std::size_t free_before = cuda::device_vram_info().free_bytes;
 
   const fs::path cancel_dir = scratch_dir / "cancel_case";
@@ -261,9 +263,13 @@ void test_streaming_rgb_audio_parity_and_cancel_unwind(const fs::path& vae_path,
 
   dec->release_gpu();
   CUDA_CHECK(cudaStreamSynchronize(stream));
-  const std::size_t free_after = cuda::device_vram_info().free_bytes;
-  const std::size_t delta_free = free_before > free_after ? (free_before - free_after) : (free_after - free_before);
-  require(delta_free == 0, "mid-decode cancel unwind must leak 0 bytes VRAM (delta_free == 0)");
+  const std::size_t used_after = cuda::self_used_bytes();
+  require(used_after <= used_before, "mid-decode cancel unwind must leak 0 process VRAM bytes");
+  if (!cuda::is_wddm_device()) {
+    const std::size_t free_after = cuda::device_vram_info().free_bytes;
+    const std::size_t delta_free = free_before > free_after ? (free_before - free_after) : (free_after - free_before);
+    require(delta_free == 0, "mid-decode cancel unwind must leak 0 bytes VRAM (delta_free == 0)");
+  }
 }
 
 void test_canvas_composite_sink_and_spill_parity(const fs::path& scratch_dir) {
@@ -291,7 +297,7 @@ void test_canvas_composite_sink_and_spill_parity(const fs::path& scratch_dir) {
 
     engine::MemoryFrameSink sink;
     std::vector<std::uint8_t> mid_rgb;
-    models::h3::CanvasCompositeSink comp(sink, cv, mspec, true, &mid_rgb);
+    models::h3::CanvasCompositeSink comp(sink, cv, mspec, &mid_rgb);
     comp.open(k_w, k_h, k_f, 24.0, {});
     for (int f = 0; f < k_f; ++f) comp.write_frame(gen.data() + std::size_t(f) * frame_bytes);
     comp.finish();
@@ -317,7 +323,7 @@ void test_canvas_composite_sink_and_spill_parity(const fs::path& scratch_dir) {
 
     engine::MemoryFrameSink sink;
     std::vector<std::uint8_t> mid_rgb;
-    models::h3::CanvasCompositeSink comp(sink, cv, mspec, true, &mid_rgb);
+    models::h3::CanvasCompositeSink comp(sink, cv, mspec, &mid_rgb);
     comp.open(cv.crop_plan.render_w, cv.crop_plan.render_h, k_f, 24.0, {});
     for (int f = 0; f < k_f; ++f) comp.write_frame(crop_gen.data() + std::size_t(f) * crop_fb);
     comp.finish();

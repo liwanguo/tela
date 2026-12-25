@@ -2,8 +2,11 @@
 #include "core/os.h"
 #include "core/parse.h"
 #include "core/perf.h"
+#include "core/safetensors.h"
 #include "engine/media.h"
+#include "models/h3/pipeline.h"
 #include "output_name.h"
+#include "render_spec.h"
 
 #include <atomic>
 #include <chrono>
@@ -741,6 +744,50 @@ void test_audio_truncation_and_duration_matrix(const fs::path& dir) {
   check_no_leftover_temps(matrix_dir, "audio_trunc_matrix");
 }
 
+void write_minimal_safetensors(const fs::path& path, const std::string& header_json, std::size_t payload_bytes) {
+  std::ofstream out(path, std::ios::binary);
+  require(bool(out), "open safetensors fixture");
+  const std::uint64_t hlen = header_json.size();
+  out.write(reinterpret_cast<const char*>(&hlen), sizeof(hlen));
+  out.write(header_json.data(), std::streamsize(header_json.size()));
+  const std::vector<char> zeros(payload_bytes, 0);
+  out.write(zeros.data(), std::streamsize(zeros.size()));
+}
+
+void test_image_streaming_sink_guard(const fs::path& dir) {
+  const fs::path img_ckpt = dir / "image_only_probe.safetensors";
+  write_minimal_safetensors(
+      img_ckpt,
+      R"({"model.diffusion_model.blocks.0.attn.qkv_proj.weight":{"dtype":"BF16","shape":[2,2],"data_offsets":[0,8]}})",
+      8);
+  const auto img_spec = models::h3::family().probe(Safetensors(img_ckpt));
+  require(img_spec && !img_spec->supports_video && !img_spec->supports_streaming_sink,
+          "H3 image-only checkpoint must report supports_video=false and supports_streaming_sink=false");
+
+  const fs::path vid_ckpt = dir / "video_probe.safetensors";
+  write_minimal_safetensors(
+      vid_ckpt,
+      R"({"model.diffusion_model.blocks.0.attn.qkv_proj.weight":{"dtype":"BF16","shape":[2,2],"data_offsets":[0,8]},"model.diffusion_model.audio_patch_proj.weight":{"dtype":"BF16","shape":[2,2],"data_offsets":[8,16]}})",
+      16);
+  const auto vid_spec = models::h3::family().probe(Safetensors(vid_ckpt));
+  require(vid_spec && vid_spec->supports_video && vid_spec->supports_streaming_sink,
+          "H3 video checkpoint must report supports_video=true and supports_streaming_sink=true");
+
+  // Runtime-resolved 1-frame output with omitted -o resolves to .png; writing via engine::write_image succeeds
+  // without invoking VideoWriter onto a .png path.
+  const cli::output_name::Spec out_spec{dir, {}, "still_guard", false, true};
+  const cli::output_name::Fields fields{.model = "h3", .width = 32, .height = 32, .frames = 1};
+  auto reserved = cli::output_name::reserve(out_spec, fields);
+  require(cli::is_image_output_ext(reserved.path()), "1-frame omitted -o must reserve an image extension");
+  const std::vector<std::uint8_t> rgb = make_pattern_frames(1, 32, 32);
+  tela_outputs view{};
+  view.frames = rgb.data(), view.frame_count = 1, view.width = 32, view.height = 32;
+  engine::write_image(view, reserved.path(), R"({"guard":"1frame"})");
+  reserved.commit();
+  const auto meta = engine::read_png_metadata(reserved.path());
+  require(meta && *meta == R"({"guard":"1frame"})", "1-frame image sink write must preserve PNG metadata");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -748,6 +795,7 @@ int main(int argc, char** argv) {
   const std::string self_exe = resolve_self_exe(argc, argv);
   return check::run("streaming_video_io", [&] {
     check::ScratchDir scratch("streaming_video_io");
+    test_image_streaming_sink_guard(scratch.dir);
     test_reader_writer_parity_and_audio(scratch.dir);
     test_audio_truncation_and_duration_matrix(scratch.dir);
     test_binary_pipe_control_bytes_and_truncation(scratch.dir, self_exe);

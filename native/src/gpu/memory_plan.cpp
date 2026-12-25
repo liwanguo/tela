@@ -138,23 +138,29 @@ bool project(Limit& limit, const PhaseCost& cost, Fit& fit) {
 }
 
 bool is_vram_res(ResourceKind k) noexcept { return k == ResourceKind::device || k == ResourceKind::process; }
-bool is_host_res(ResourceKind k) noexcept {
-  return k == ResourceKind::ram || k == ResourceKind::commit || k == ResourceKind::cgroup || k == ResourceKind::pin;
-}
+bool is_host_res(ResourceKind k) noexcept { return k == ResourceKind::ram || k == ResourceKind::commit || k == ResourceKind::cgroup; }
 
-void release_stage(Snapshot& snap, std::vector<PhaseCost>& releases, const EvictableStage& stage, int dev_id,
-                   std::uint64_t& seq) {
+void release_stage(Snapshot& snap, const EvictableStage& stage, int dev_id, std::uint64_t& seq) {
   auto drop = [&](Resource res, std::size_t bytes) {
     if (bytes == 0) return;
     const auto it = std::ranges::find(snap.limits, res, &Limit::resource);
     if (it == snap.limits.end()) return;
     std::size_t owned_cap = it->account.owned_bytes;
-    for (const Limit& lim : snap.limits)
-      if (admission::applies(*it, lim.resource)) owned_cap = std::min(owned_cap, lim.account.owned_bytes);
+    for (const Limit& lim : snap.limits) {
+      if (!admission::applies(*it, lim.resource)) continue;
+      std::size_t child_own = 0;
+      for (const Limit& ch : snap.limits)
+        if (ch.resource != lim.resource && !admission::applies(*it, ch.resource) && admission::applies(ch, lim.resource))
+          child_own = vram::sat_add(child_own, ch.account.owned_bytes);
+      owned_cap = std::min(owned_cap, vram::sat_sub(lim.account.owned_bytes, child_own));
+    }
     const std::size_t tracked = std::min(bytes, owned_cap), extra = bytes - tracked;
-    if (tracked > 0) releases.push_back({Phase::release, seq++, res, 0, tracked});
+    const Limit src = *it;
+    if (tracked > 0) {
+      const std::array<PhaseCost, 1> rel{{{Phase::release, seq++, res, 0, tracked}}};
+      if (const Fit step = plan_memory(snap, rel)) snap = step.projection;
+    }
     if (extra > 0) {
-      const Limit src = *it;
       for (Limit& lim : snap.limits) {
         if (!admission::applies(src, lim.resource)) continue;
         lim.account.free_bytes = vram::sat_add(lim.account.free_bytes, extra);
@@ -210,20 +216,17 @@ EvictionPlan pick_evictions(const Snapshot& snapshot, std::span<const EvictableS
   const auto dev_it = std::ranges::find(snapshot.limits, Resource{ResourceKind::device, device_id}, &Limit::resource);
   const bool unified = dev_it != snapshot.limits.end() && dev_it->is_unified_memory;
   Snapshot working = snapshot;
-  std::vector<PhaseCost> releases, combined;
   std::uint64_t seq = 0;
   for (const EvictableStage* st : cands) {
     const ResourceKind b = out.fit.resource.kind;
     if (!((is_vram_res(b) && st->vram_bytes > 0) ||
           (is_host_res(b) && (st->host_bytes > 0 || (unified && st->vram_bytes > 0)))))
       continue;
-    release_stage(working, releases, *st, device_id, seq);
+    release_stage(working, *st, device_id, seq);
     out.stage_ids.push_back(st->stage_id);
     out.reclaimed_vram_bytes = vram::sat_add(out.reclaimed_vram_bytes, st->vram_bytes);
     out.reclaimed_host_bytes = vram::sat_add(out.reclaimed_host_bytes, st->host_bytes);
-    combined.assign(releases.begin(), releases.end());
-    combined.insert(combined.end(), incoming_phase.begin(), incoming_phase.end());
-    out.fit = plan_memory(working, combined);
+    out.fit = plan_memory(working, incoming_phase);
     if (out.fit) { out.fits = true; return out; }
     if (out.fit.status != FitStatus::exhausted) return out;
   }
@@ -239,10 +242,9 @@ Snapshot make_host_snapshot(const os::HostMemInfo& mem, std::size_t budget_cap_b
   const std::size_t reserve =
       os::host_reserve_bytes(budget_cap_bytes > 0 ? std::min(mem.total_bytes, budget_cap_bytes) : mem.total_bytes);
   const std::optional<std::size_t> cap_eff =
-      budget_cap_bytes > 0 ? std::optional<std::size_t>(vram::sat_sub(vram::sat_sub(budget_cap_bytes, process_rss_bytes), reserve))
-                           : std::nullopt;
-  snap.limits.push_back({{ResourceKind::ram, 0}, {.free_bytes = mem.available_bytes, .floor_bytes = reserve, .cap_bytes = cap_eff}, true, false});
-  snap.limits.push_back({{ResourceKind::commit, 0}, {.free_bytes = mem.commit_available_bytes, .floor_bytes = reserve, .cap_bytes = cap_eff}, true, false});
+      budget_cap_bytes > 0 ? std::optional<std::size_t>(vram::sat_sub(budget_cap_bytes, reserve)) : std::nullopt;
+  snap.limits.push_back({{ResourceKind::ram, 0}, {.free_bytes = mem.available_bytes, .floor_bytes = reserve, .cap_bytes = cap_eff, .observed_used_bytes = process_rss_bytes}, true, false});
+  snap.limits.push_back({{ResourceKind::commit, 0}, {.free_bytes = mem.commit_available_bytes, .floor_bytes = reserve, .cap_bytes = cap_eff, .observed_used_bytes = process_rss_bytes}, true, false});
   if (cgroup_avail_bytes)
     snap.limits.push_back({{ResourceKind::cgroup, 0}, {.free_bytes = *cgroup_avail_bytes, .floor_bytes = reserve}, true, false});
   return snap;
@@ -253,9 +255,7 @@ void verify_host_fit(std::size_t need_bytes, std::string_view label, const os::H
                      std::optional<std::size_t> cgroup_avail_bytes, std::size_t process_rss_bytes) {
   if (need_bytes == 0 || mem.total_bytes == 0) return;
   Snapshot snap = make_host_snapshot(mem, budget_cap_bytes, cgroup_avail_bytes, process_rss_bytes);
-  const std::size_t eff_avail = mem.effective_available_bytes();
-  const std::size_t reserve =
-      os::host_reserve_bytes(budget_cap_bytes > 0 ? std::min(mem.total_bytes, budget_cap_bytes) : mem.total_bytes);
+  const std::size_t eff_avail = mem.effective_available_bytes(), reserve = snap.limits.front().account.floor_bytes;
   if (live_snapshot) {
     for (Limit& lim : snap.limits) {
       const auto it = std::ranges::find(live_snapshot->limits, lim.resource, &Limit::resource);
@@ -264,6 +264,7 @@ void verify_host_fit(std::size_t need_bytes, std::string_view label, const os::H
       lim.account.owned_bytes = it->account.owned_bytes, lim.account.pending_bytes = it->account.pending_bytes;
       lim.account.pending_owned_bytes = it->account.pending_owned_bytes;
       lim.account.charged_bytes = it->account.charged_bytes, lim.account.returned_bytes = it->account.returned_bytes;
+      lim.account.observed_used_bytes = std::max(lim.account.observed_used_bytes, it->account.observed_used_bytes);
       if (it->account.cap_bytes)
         lim.account.cap_bytes = lim.account.cap_bytes ? std::min(*lim.account.cap_bytes, *it->account.cap_bytes) : it->account.cap_bytes;
     }
@@ -281,7 +282,8 @@ void verify_host_fit(std::size_t need_bytes, std::string_view label, const os::H
     const auto& a = lim.account;
     const std::size_t phys = vram::sat_sub(vram::sat_add(a.free_bytes, a.returned_bytes),
                                            vram::sat_add(vram::sat_add(a.floor_bytes, a.charged_bytes), a.pending_bytes));
-    headroom = std::min(headroom, a.cap_bytes ? std::min(phys, vram::sat_sub(*a.cap_bytes, vram::sat_add(a.owned_bytes, a.pending_owned_bytes))) : phys);
+    const std::size_t used = std::max(a.owned_bytes, a.observed_used_bytes);
+    headroom = std::min(headroom, a.cap_bytes ? std::min(phys, vram::sat_sub(*a.cap_bytes, vram::sat_add(used, a.pending_owned_bytes))) : phys);
   }
   throw std::runtime_error(std::format(
       "{}: needs {:.2f} GiB host RAM, but only {:.2f} GiB headroom is available (available={:.2f} GiB{}, reserve={:.2f} GiB, total={:.2f} GiB{}); shorten the clip, lower resolution, {}use a streaming upscaler{}",

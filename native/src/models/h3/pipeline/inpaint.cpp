@@ -241,7 +241,7 @@ void CanvasCompositeSink::open(int width, int height, int expected_frames, doubl
   dec_w_ = width, dec_h_ = height, out_w_ = width, out_h_ = height, out_f_ = expected_frames, frame_idx_ = 0;
   adjusted_audio_.clear(), adjusted_audio_rate_ = 0;
   engine::VideoAudioSource eff_audio = audio;
-  if (enabled_ && canvas_.active) {
+  if (canvas_.active) {
     if (canvas_.refvsr_framing.active) {
       const RefvsrFraming& f = canvas_.refvsr_framing;
       if (width != f.stage2_width || height != f.stage2_height || expected_frames != f.native_frames)
@@ -277,7 +277,7 @@ void CanvasCompositeSink::open(int width, int height, int expected_frames, doubl
 void CanvasCompositeSink::write_frame(const std::uint8_t* rgb) {
   const int fi = frame_idx_++;
   const std::uint8_t* emit = rgb;
-  if (enabled_ && canvas_.active) {
+  if (canvas_.active) {
     if (canvas_.refvsr_framing.active) {
       const RefvsrFraming& f = canvas_.refvsr_framing;
       if (fi >= f.src_frames) return;

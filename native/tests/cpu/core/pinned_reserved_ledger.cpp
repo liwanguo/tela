@@ -2,6 +2,7 @@
 #include "core/admission.h"
 #include "core/capacity.h"
 #include "core/os.h"
+#include "gpu/profile.h"
 #include "core/ring.h"
 
 #include <array>
@@ -204,8 +205,8 @@ void test_scoped_ram_budget_restore_and_concurrency() {
       auto grant = cuda::reserve_host_ram(own);
       grant.back([] {});
       require(owned_of(k_ram) >= own && own > budget / 2, "owned bytes exceed budget / 2");
-      os::require_host_ram(32 * MiB, "owned_over_half_budget");
-      const std::string over = check::error_of([&] { os::require_host_ram(budget, "over_budget"); });
+      gpu::require_host_memory(32 * MiB, "owned_over_half_budget");
+      const std::string over = check::error_of([&] { gpu::require_host_memory(budget, "over_budget"); });
       require(over.find("--ram-budget") != std::string::npos,
               "over_budget triggers ownership diagnostic: " + over);
       grant.release([] {});

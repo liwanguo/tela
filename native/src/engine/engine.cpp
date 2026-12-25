@@ -254,6 +254,7 @@ class SpillFrameSink final : public FrameSink {
     }
   }
   void write_frame(const std::uint8_t* rgb) override {
+    if (!session_ || !rgb) throw std::runtime_error("SpillFrameSink: write_frame before open or null rgb");
     ranges_.push_back(session_->write_host(reinterpret_cast<const std::byte*>(rgb), frame_bytes_));
   }
   void finish() override { finished_ = true; }

@@ -34,6 +34,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -574,7 +575,7 @@ class H3Pipeline final : public engine::Pipeline {
             .supports_dials = true,
             .supports_prompt_refs = true,
             .supports_spectral_trace = true,
-            .supports_streaming_sink = true};
+            .supports_streaming_sink = has_audio};
   }
 
   engine::RenderMeta meta() const override {
@@ -1066,7 +1067,7 @@ class H3Pipeline final : public engine::Pipeline {
                            {.free_bytes = vram::sat_add(vram::sat_sub(free_v, mapped), floor_v),
                             .floor_bytes = floor_v, .owned_bytes = mapped},
                            true, model_.profile.facts.is_integrated});
-    const std::size_t dit_host = model_.heap.host_shadow_bytes() + model_.branch_heap.host_shadow_bytes() +
+    const std::size_t dit_host = model_.heap.host_shadow_bytes() +
                                  (model_.refiner_pinned ? model_.refiner_pinned->size() : 0);
     const std::array<gpu::EvictableStage, 4> stages{{
         {0u, gpu::StageRole::scratch, model_.arena.capacity() + (model_.liteca_cache ? model_.liteca_cache->vram_bytes() : 0),
@@ -1074,7 +1075,7 @@ class H3Pipeline final : public engine::Pipeline {
         {1u, gpu::StageRole::control_adapter, model::controlnet::mapped_bytes(model_),
          model_.controlnet ? model_.controlnet->heap.host_shadow_bytes() : 0, 50.0, false},
         {2u, gpu::StageRole::backbone_shadow, model_.branch_heap.mapped(), model_.branch_heap.host_shadow_bytes(), 100.0, false},
-        {3u, gpu::StageRole::backbone_resident, model_.heap.mapped() + model_.branch_heap.mapped(), dit_host, 500.0, false},
+        {3u, gpu::StageRole::backbone_resident, model_.heap.mapped(), dit_host, 500.0, false},
     }};
     std::vector<gpu::PhaseCost> incoming;
     if (need_vram > 0) incoming.push_back({phase, 0, {gpu::ResourceKind::device, options_.device}, need_vram, 0});
@@ -1084,18 +1085,26 @@ class H3Pipeline final : public engine::Pipeline {
       if (hcap.cgroup_available_bytes) incoming.push_back({phase, 3, {gpu::ResourceKind::cgroup, 0}, need_host, 0});
     }
     const gpu::EvictionPlan ep = gpu::pick_evictions(snap, stages, incoming, options_.device);
-    if (std::ranges::find(ep.stage_ids, 3u) != ep.stage_ids.end()) {
+    const auto picked = [&](std::uint32_t id) { return std::ranges::find(ep.stage_ids, id) != ep.stage_ids.end(); };
+    if (picked(3u)) {
       const std::size_t park_need = vram::sat_add(need_host, mapped);
-      const bool can_park = !options_.is_oneshot &&
-                            static_cast<bool>(gpu::plan_memory(snap, std::array<gpu::PhaseCost, 2>{{
-                                {phase, 0, {gpu::ResourceKind::ram, 0}, park_need, 0},
-                                {phase, 1, {gpu::ResourceKind::commit, 0}, park_need, 0},
-                            }}));
+      std::vector<gpu::PhaseCost> pc{{phase, 0, {gpu::ResourceKind::ram, 0}, park_need, 0},
+                                     {phase, 1, {gpu::ResourceKind::commit, 0}, park_need, 0}};
+      if (hcap.cgroup_available_bytes) pc.push_back({phase, 2, {gpu::ResourceKind::cgroup, 0}, park_need, 0});
+      const bool can_park = !options_.is_oneshot && static_cast<bool>(gpu::plan_memory(snap, pc));
       if (can_park && need_vram > 0)
         models::h3::ensure_vram(model_, options_.device, options_.vram_budget_bytes, stream, need_vram, std::size_t(256) << 20, reason);
       else evict_dit_for_reload(stream, reason);
-    } else if (!ep.stage_ids.empty() && need_vram > 0) {
-      models::h3::ensure_vram(model_, options_.device, options_.vram_budget_bytes, stream, need_vram, std::size_t(256) << 20, reason);
+    } else if (!ep.stage_ids.empty()) {
+      if (picked(0u)) {
+        if (stream) gpu::sync_setup(stream);
+        model_.liteca_cache.reset(), model_.arena.release();
+      }
+      if (picked(1u) || picked(2u)) {
+        if (need_host > 0) evict_dit_for_reload(stream, reason);
+        else if (need_vram > 0)
+          models::h3::ensure_vram(model_, options_.device, options_.vram_budget_bytes, stream, need_vram, std::size_t(256) << 20, reason);
+      }
     }
   }
 
@@ -1338,7 +1347,7 @@ class H3Pipeline final : public engine::Pipeline {
           mem_sink.emplace();
           base_sink = &*mem_sink;
         }
-        models::h3::CanvasCompositeSink comp_sink(*base_sink, s.canvas, options_.mask, true,
+        models::h3::CanvasCompositeSink comp_sink(*base_sink, s.canvas, options_.mask,
                                                   s.relay.fn ? &mid_frame_rgb : nullptr);
         decoded = codecs.decode(dit_res, s.request, s.eff, s.geometry, model_.arena, stream, s.eff_pack.audio_mode,
                                 s.eff_pack.audio_window, false, &comp_sink, cancel_flag_);
@@ -1629,7 +1638,7 @@ const engine::Family& family() {
                                  .supports_dials = true,
                                  .supports_prompt_refs = true,
                                  .supports_spectral_trace = true,
-                                 .supports_streaming_sink = true};
+                                 .supports_streaming_sink = has_audio};
       },
       .options = &model::option_defs,
       .validate = &validate_options,

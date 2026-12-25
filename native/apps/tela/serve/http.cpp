@@ -1,6 +1,7 @@
 #include "serve/internal.h"
 
 #include "core/check.h"
+#include "core/checked.h"
 #include "core/capacity.h"
 #include "core/fetch.h"
 #include "core/os.h"
@@ -180,7 +181,8 @@ std::size_t estimate_refs_host_bytes(const RefBundle& refs, int frames, double c
       const int exp_f = (max_clip > 0 && p.nb_frames > 0)
                             ? int(std::min<std::int64_t>(p.nb_frames, max_clip))
                             : (p.nb_frames > 0 ? int(std::min<std::int64_t>(p.nb_frames, 4096)) : std::max(1, max_clip));
-      const double scale = (clip_target_fps > 0.0 && p.fps > 0.0) ? std::max(1.0, p.fps / clip_target_fps) : 1.0;
+      const double scale =
+          (clip_target_fps > 0.0 && p.fps > 0.0) ? std::min(std::max(1.0, p.fps / clip_target_fps), 64.0) : 1.0;
       total = vram::sat_add(total, os::checked_rgb_bytes(std::max(1, int(std::ceil(exp_f * scale))), p.height, p.width));
     } catch (...) {}
   }

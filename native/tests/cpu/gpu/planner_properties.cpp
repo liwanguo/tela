@@ -277,11 +277,71 @@ void test_overflow_and_invalid_guards() {
           "returning more than owned_bytes must return FitStatus::invalid");
 }
 
+void test_partial_owned_and_uma_dual_byte_evictions() {
+  // Multi-stage partial-owned eviction: owned_bytes (3 GiB) < stage0 (2 GiB) + stage1 (3 GiB).
+  // Releasing stage0 + stage1 must NOT abort with FitStatus::invalid.
+  {
+    const gpu::Snapshot snap{
+        .limits = {
+            {{gpu::ResourceKind::device, 0}, {.free_bytes = 1 * GiB, .owned_bytes = 3 * GiB}, true, false},
+            {{gpu::ResourceKind::process, 0}, {.free_bytes = 1 * GiB, .owned_bytes = 3 * GiB}, true, false},
+        },
+    };
+    const std::array<gpu::EvictableStage, 2> stages{{
+        {1u, gpu::StageRole::scratch, 2 * GiB, 0, 0.0, false},
+        {2u, gpu::StageRole::backbone_resident, 3 * GiB, 0, 100.0, false},
+    }};
+    const std::array<gpu::PhaseCost, 1> incoming{{{gpu::Phase::decode, 0, {gpu::ResourceKind::device, 0}, 5 * GiB, 0}}};
+    const gpu::EvictionPlan ep = gpu::pick_evictions(snap, stages, incoming, 0);
+    require(ep.fits && ep.fit.status == gpu::FitStatus::fits && ep.stage_ids.size() == 2 &&
+                ep.stage_ids[0] == 1u && ep.stage_ids[1] == 2u,
+            "multi-stage partial-owned eviction must succeed instead of FitStatus::invalid");
+  }
+
+  // UMA dual-byte eviction: device applies to ram/commit; stage has both vram_bytes and host_bytes
+  // whose sum exceeds ram.owned_bytes.
+  {
+    const gpu::Snapshot uma{
+        .limits = {
+            {{gpu::ResourceKind::device, 0}, {.free_bytes = 2 * GiB, .owned_bytes = 3 * GiB}, true, true},
+            {{gpu::ResourceKind::ram, 0}, {.free_bytes = 2 * GiB, .owned_bytes = 4 * GiB}, true, false},
+            {{gpu::ResourceKind::commit, 0}, {.free_bytes = 2 * GiB, .owned_bytes = 4 * GiB}, true, false},
+        },
+    };
+    const std::array<gpu::EvictableStage, 2> stages{{
+        {10u, gpu::StageRole::scratch, 2 * GiB, 2 * GiB, 0.0, false},
+        {20u, gpu::StageRole::backbone_resident, 3 * GiB, 2 * GiB, 200.0, false},
+    }};
+    const std::array<gpu::PhaseCost, 2> incoming{{
+        {gpu::Phase::decode, 0, {gpu::ResourceKind::ram, 0}, 6 * GiB, 0},
+        {gpu::Phase::decode, 1, {gpu::ResourceKind::commit, 0}, 6 * GiB, 0},
+    }};
+    const gpu::EvictionPlan ep = gpu::pick_evictions(uma, stages, incoming, 0);
+    require(ep.fits && ep.fit.status == gpu::FitStatus::fits && !ep.stage_ids.empty(),
+            "UMA dual-byte eviction must succeed instead of FitStatus::invalid");
+  }
+
+  // ResourceKind::pin exhaustion must not select host-only eviction stages.
+  {
+    const gpu::Snapshot pin_snap{
+        .limits = {
+            {{gpu::ResourceKind::pin, 0}, {.free_bytes = 256 * MiB}, true, false},
+            {{gpu::ResourceKind::ram, 0}, {.free_bytes = 16 * GiB, .owned_bytes = 4 * GiB}, true, false},
+        },
+    };
+    const std::array<gpu::EvictableStage, 1> stages{{{7u, gpu::StageRole::aux_encoder, 0, 4 * GiB, 10.0, false}}};
+    const std::array<gpu::PhaseCost, 1> incoming{{{gpu::Phase::decode, 0, {gpu::ResourceKind::pin, 0}, 1 * GiB, 0}}};
+    const gpu::EvictionPlan ep = gpu::pick_evictions(pin_snap, stages, incoming, 0);
+    require(!ep.fits && ep.stage_ids.empty(), "pin exhaustion must not evict non-pin host stages");
+  }
+}
+
 }  // namespace
 
 int main() {
   return check::run("planner_properties", [] {
     test_overflow_and_invalid_guards();
+    test_partial_owned_and_uma_dual_byte_evictions();
     test_10k_property_fuzz();
   });
 }
