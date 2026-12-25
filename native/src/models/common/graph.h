@@ -35,6 +35,7 @@ namespace detail {
 
 bool is_capture_exception(const std::exception& e) noexcept;
 cudaError_t instantiate_graph(cudaGraphExec_t* out_exec, cudaGraph_t graph, cudaStream_t stream) noexcept;
+void trim_graph_mem_pool(cudaStream_t stream = nullptr) noexcept;
 
 struct CaptureGuard {
   cudaStream_t stream = nullptr;
@@ -94,7 +95,9 @@ struct GraphCache {
   std::uint64_t clock = 0;
 
   GraphCache() = default;
-  ~GraphCache() noexcept { clear(); }
+  ~GraphCache() noexcept {
+    if (!entries.empty()) clear(nullptr, false);
+  }
   GraphCache(const GraphCache&) = delete;
   GraphCache& operator=(const GraphCache&) = delete;
 
@@ -146,7 +149,7 @@ struct GraphCache {
     }
   }
 
-  void clear() noexcept {
+  void clear(cudaStream_t stream = nullptr, bool trim = true) noexcept {
     for (auto& entry : entries) {
       if (entry.exec) {
         cudaGraphExecDestroy(entry.exec);
@@ -156,6 +159,7 @@ struct GraphCache {
     entries.clear();
     warmed_shapes.clear();
     clock = 0;
+    if (trim) detail::trim_graph_mem_pool(stream);
   }
 };
 

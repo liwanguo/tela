@@ -239,8 +239,7 @@ void encode_canvas(const model::Options& opts, model::Model& model, engine::Code
 void CanvasCompositeSink::open(int width, int height, int expected_frames, double fps,
                                const engine::VideoAudioSource& audio, int fps_num, int fps_den) {
   dec_w_ = width, dec_h_ = height, out_w_ = width, out_h_ = height, out_f_ = expected_frames, frame_idx_ = 0;
-  adjusted_audio_.clear();
-  adjusted_audio_rate_ = 0;
+  adjusted_audio_.clear(), adjusted_audio_rate_ = 0;
   engine::VideoAudioSource eff_audio = audio;
   if (enabled_ && canvas_.active) {
     if (canvas_.refvsr_framing.active) {
@@ -249,30 +248,26 @@ void CanvasCompositeSink::open(int width, int height, int expected_frames, doubl
         throw std::runtime_error("refvsr: decoded output geometry does not match framing plan");
       out_w_ = f.out_width, out_h_ = f.out_height, out_f_ = f.src_frames;
       if (audio.kind == engine::AudioSourceKind::pcm_f32 && audio.pcm.pcm && audio.pcm.samples > 0 && audio.pcm.rate > 0) {
-        if (canvas_.encode_audio_locked && !canvas_.audio.empty() && canvas_.audio_samples > 0 && canvas_.audio_rate > 0) {
-          const int target = int(std::llround(double(f.src_frames) / 24.0 * double(canvas_.audio_rate)));
-          const int keep = std::clamp(std::min(canvas_.audio_samples, target), 0, int(canvas_.audio.size() / 2));
-          adjusted_audio_.assign(canvas_.audio.begin(), canvas_.audio.begin() + std::ptrdiff_t(keep) * 2);
-          adjusted_audio_rate_ = canvas_.audio_rate;
-        } else {
-          const std::size_t target = std::size_t(std::llround(double(f.src_frames) / 24.0 * double(audio.pcm.rate)));
-          const std::size_t keep = std::min(std::size_t(audio.pcm.samples), target);
-          adjusted_audio_.assign(audio.pcm.pcm, audio.pcm.pcm + keep * 2u);
-          adjusted_audio_rate_ = audio.pcm.rate;
-        }
+        const bool use_orig =
+            canvas_.encode_audio_locked && !canvas_.audio.empty() && canvas_.audio_samples > 0 && canvas_.audio_rate > 0;
+        const float* src_pcm = use_orig ? canvas_.audio.data() : audio.pcm.pcm;
+        const int src_rate = use_orig ? canvas_.audio_rate : audio.pcm.rate;
+        const std::size_t src_n = use_orig ? std::min(std::size_t(canvas_.audio_samples), canvas_.audio.size() / 2)
+                                           : std::size_t(audio.pcm.samples);
+        const std::size_t keep = std::min(src_n, std::size_t(std::max<long long>(0, std::llround(double(f.src_frames) / 24.0 * double(src_rate)))));
+        adjusted_audio_.assign(src_pcm, src_pcm + keep * 2u);
+        adjusted_audio_rate_ = src_rate;
         eff_audio.pcm = {adjusted_audio_.data(), int(adjusted_audio_.size() / 2), adjusted_audio_rate_};
       }
     } else if (!canvas_.orig_mask.empty()) {
-      if (canvas_.crop_plan.active) {
-        if (width != canvas_.crop_plan.render_w || height != canvas_.crop_plan.render_h ||
-            expected_frames != canvas_.frames)
-          throw std::runtime_error("inpaint: decoded facefix crop size does not match canvas plan");
-        out_w_ = canvas_.crop_plan.full_w, out_h_ = canvas_.crop_plan.full_h, out_f_ = canvas_.frames;
-      } else {
-        if (width != canvas_.width || height != canvas_.height || expected_frames != canvas_.frames)
-          throw std::runtime_error("inpaint: decoded size does not match canvas size");
-        out_w_ = canvas_.width, out_h_ = canvas_.height, out_f_ = canvas_.frames;
-      }
+      const int exp_w = canvas_.crop_plan.active ? canvas_.crop_plan.render_w : canvas_.width;
+      const int exp_h = canvas_.crop_plan.active ? canvas_.crop_plan.render_h : canvas_.height;
+      if (width != exp_w || height != exp_h || expected_frames != canvas_.frames)
+        throw std::runtime_error(canvas_.crop_plan.active ? "inpaint: decoded facefix crop size does not match canvas plan"
+                                                          : "inpaint: decoded size does not match canvas size");
+      out_w_ = canvas_.crop_plan.active ? canvas_.crop_plan.full_w : canvas_.width;
+      out_h_ = canvas_.crop_plan.active ? canvas_.crop_plan.full_h : canvas_.height;
+      out_f_ = canvas_.frames;
     }
   }
   mid_idx_ = (mid_frame_rgb_ && out_f_ > 0) ? (out_f_ / 2) : -1;
@@ -287,36 +282,27 @@ void CanvasCompositeSink::write_frame(const std::uint8_t* rgb) {
       const RefvsrFraming& f = canvas_.refvsr_framing;
       if (fi >= f.src_frames) return;
       if (f.crop_x != 0 || f.crop_y != 0 || f.out_width != dec_w_ || f.out_height != dec_h_) {
-        const std::size_t src_stride = std::size_t(dec_w_) * 3;
-        const std::size_t dst_stride = std::size_t(f.out_width) * 3;
-        scratch_.resize(std::size_t(f.out_height) * dst_stride);
+        const std::size_t src_s = std::size_t(dec_w_) * 3, dst_s = std::size_t(f.out_width) * 3;
+        scratch_.resize(std::size_t(f.out_height) * dst_s);
         for (int y = 0; y < f.out_height; ++y)
-          std::memcpy(scratch_.data() + std::size_t(y) * dst_stride,
-                      rgb + std::size_t(f.crop_y + y) * src_stride + std::size_t(f.crop_x) * 3, dst_stride);
+          std::memcpy(scratch_.data() + std::size_t(y) * dst_s, rgb + std::size_t(f.crop_y + y) * src_s + std::size_t(f.crop_x) * 3, dst_s);
         emit = scratch_.data();
       }
     } else if (!canvas_.orig_mask.empty()) {
-      if (canvas_.crop_plan.active) {
-        const std::size_t full_px = std::size_t(canvas_.crop_plan.full_h) * canvas_.crop_plan.full_w;
-        scratch_.resize(full_px * 3);
-        engine::inpaint::paste_back_crop_frame(canvas_.orig_rgb.data() + std::size_t(fi) * full_px * 3, rgb,
-                                               canvas_.orig_mask.data() + std::size_t(fi) * full_px,
-                                               canvas_.crop_plan, mask_.feather_px, scratch_.data());
-        emit = scratch_.data();
-      } else {
-        const std::size_t px = std::size_t(canvas_.height) * canvas_.width;
-        scratch_.resize(px * 3);
+      const std::size_t px = std::size_t(out_h_) * out_w_;
+      scratch_.resize(px * 3);
+      if (canvas_.crop_plan.active)
+        engine::inpaint::paste_back_crop_frame(canvas_.orig_rgb.data() + std::size_t(fi) * px * 3, rgb,
+                                               canvas_.orig_mask.data() + std::size_t(fi) * px, canvas_.crop_plan,
+                                               mask_.feather_px, scratch_.data());
+      else
         engine::inpaint::composite_full_frame(canvas_.orig_rgb.data() + std::size_t(fi) * px * 3, rgb,
                                               canvas_.orig_mask.data() + std::size_t(fi) * px, canvas_.height,
                                               canvas_.width, mask_.feather_px, scratch_.data());
-        emit = scratch_.data();
-      }
+      emit = scratch_.data();
     }
   }
-  if (mid_frame_rgb_ && fi == mid_idx_) {
-    const std::size_t out_bytes = std::size_t(out_w_) * std::size_t(out_h_) * 3;
-    mid_frame_rgb_->assign(emit, emit + out_bytes);
-  }
+  if (mid_frame_rgb_ && fi == mid_idx_) mid_frame_rgb_->assign(emit, emit + std::size_t(out_w_) * out_h_ * 3);
   inner_.write_frame(emit);
 }
 

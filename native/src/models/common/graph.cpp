@@ -30,4 +30,14 @@ cudaError_t instantiate_graph(cudaGraphExec_t* out_exec, cudaGraph_t graph, cuda
   return inst_err;
 }
 
+void trim_graph_mem_pool(cudaStream_t stream) noexcept {
+  int dev = -1;
+  if (cudaGetDevice(&dev) != cudaSuccess) {
+    (void)cudaGetLastError();
+    return;
+  }
+  if (stream) gpu::drain_teardown(stream);
+  if (cudaDeviceGraphMemTrim(dev) != cudaSuccess) (void)cudaGetLastError();
+}
+
 }

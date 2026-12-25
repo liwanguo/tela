@@ -165,6 +165,32 @@ struct ServerState {
   std::mutex render_mu;
 };
 
+std::size_t estimate_refs_host_bytes(const RefBundle& refs, int frames, double clip_target_fps) {
+  std::size_t total = 0;
+  std::error_code ec;
+  const int max_clip = frames > 0 ? frames + 32 : 0;
+  for (const SheetRef& s : refs.sheets) {
+    const auto sz = fs::file_size(s.path, ec);
+    total = vram::sat_add(total, (!ec && sz > 0) ? std::max<std::size_t>(std::size_t(sz) * 4u, std::size_t(4) << 20)
+                                                 : (std::size_t(4) << 20));
+  }
+  for (const GuideRef& g : refs.guides) {
+    try {
+      const engine::ClipProbe p = engine::probe_clip(g.path);
+      const int exp_f = (max_clip > 0 && p.nb_frames > 0)
+                            ? int(std::min<std::int64_t>(p.nb_frames, max_clip))
+                            : (p.nb_frames > 0 ? int(std::min<std::int64_t>(p.nb_frames, 4096)) : std::max(1, max_clip));
+      const double scale = (clip_target_fps > 0.0 && p.fps > 0.0) ? std::max(1.0, p.fps / clip_target_fps) : 1.0;
+      total = vram::sat_add(total, os::checked_rgb_bytes(std::max(1, int(std::ceil(exp_f * scale))), p.height, p.width));
+    } catch (...) {}
+  }
+  for (const fs::path& a : refs.audios) {
+    const auto sz = fs::file_size(a, ec);
+    if (!ec && sz > 0) total = vram::sat_add(total, std::size_t(sz) * 2u);
+  }
+  return total;
+}
+
 RenderResult execute_render(ServerState& st, const RenderSpec& job, const ProgressFn& on_progress,
                             const PreviewFn& on_preview = {}) {
   const fetch::ScopedOffline no_remote_fetch;
@@ -209,7 +235,21 @@ RenderResult execute_render(ServerState& st, const RenderSpec& job, const Progre
       pre_spec && pre_spec->supports_streaming_source && !is_image_out && has_single_video_guide;
   RefBundle eager_refs = refs;
   if (pre_stream_source) eager_refs.guides.clear();
-  LoadedRefs media = load_render_refs(eager_refs, job.frames, standalone_http_upscale ? 0.0 : 24.0);
+  const double ref_fps = standalone_http_upscale ? 0.0 : 24.0;
+  const std::size_t est_ref_bytes = estimate_refs_host_bytes(eager_refs, job.frames, ref_fps);
+  admission::Ledger::Grant ref_grant;
+  LoadedRefs media;
+  ScopeGuard release_refs_grant([&] { ref_grant.teardown([&] { media = {}; }); });
+  if (est_ref_bytes > 0) {
+    try {
+      ref_grant = cuda::reserve_host_ram(est_ref_bytes);
+    } catch (const admission::Exhausted& ex) {
+      throw BadRequest(std::string("host RAM budget exceeded while loading request refs: ") + ex.what(), "refs");
+    }
+    ref_grant.back([&] { media = load_render_refs(eager_refs, job.frames, ref_fps); });
+  } else {
+    media = load_render_refs(eager_refs, job.frames, ref_fps);
+  }
   std::vector<std::string> eff = build_effective_options(st.policy, resolved_ckpt, target_family, job.options);
   if (!job.preview.empty()) eff.push_back("preview=" + job.preview);
   if (refs.has_prompt_refs()) eff.push_back("prompt-refs=" + prompt_refs_value(refs));

@@ -280,10 +280,7 @@ void MemoryFrameSink::open(int width, int height, int expected_frames, double fp
   if (width <= 0 || height <= 0 || expected_frames < 0) fail("MemoryFrameSink::open: invalid dimensions");
   width_ = width, height_ = height, expected_frames_ = expected_frames, fps_ = fps > 0.0 ? fps : 24.0;
   frame_bytes_ = os::checked_rgb_bytes(1, height, width);
-  frames_.clear();
-  frames_written_ = 0;
-  audio_.clear();
-  audio_rate_ = 0;
+  frames_.clear(), frames_written_ = 0, audio_.clear(), audio_rate_ = 0;
   if (expected_frames > 0) {
     const std::size_t total = os::checked_rgb_bytes(expected_frames, height, width);
     gpu::require_host_memory(total, "frame buffer");
@@ -295,12 +292,10 @@ void MemoryFrameSink::open(int width, int height, int expected_frames, double fp
   }
   open_ = true, finished_ = false;
 }
-
 void MemoryFrameSink::write_frame(const std::uint8_t* rgb) {
   if (!open_) fail("MemoryFrameSink::write_frame: sink is not open");
   if (!rgb) fail("MemoryFrameSink::write_frame: null RGB frame");
-  if (frames_.size() + frame_bytes_ > frames_.capacity())
-    gpu::require_host_memory(frames_.size() + frame_bytes_, "frame buffer");
+  if (frames_.size() + frame_bytes_ > frames_.capacity()) gpu::require_host_memory(frames_.size() + frame_bytes_, "frame buffer");
   frames_.insert(frames_.end(), rgb, rgb + frame_bytes_);
   ++frames_written_;
 }

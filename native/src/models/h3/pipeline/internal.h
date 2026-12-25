@@ -112,6 +112,18 @@ struct RenderState {
   std::size_t dit_peak_bytes = 0;
 };
 
+struct DitReloadSpec {
+  std::filesystem::path overlay;
+  std::vector<lora::File> eff_loras;
+  std::size_t cn_bytes = 0;
+  bool has_audio = true;
+  model::StepHead head{};
+};
+
+void reset_graph_cache(model::Model& model, cudaStream_t stream = nullptr, bool trim = true) noexcept;
+void evict_model_for_reload(model::Model& model, const DitReloadSpec& spec, cudaStream_t stream,
+                            const char* reason = nullptr);
+
 bool same_file_path(const std::filesystem::path& a, const std::filesystem::path& b);
 std::size_t effective_budget_bytes(const model::Model& model, int device, std::size_t vram_budget_bytes);
 void release_dit_host_pins(model::Model& model, cudaStream_t stream);
