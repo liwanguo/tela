@@ -1,5 +1,6 @@
 #include "engine/media.h"
 #include "engine/media/internal.h"
+#include "gpu/profile.h"
 #include "core/os.h"
 #include "core/parse.h"
 #include "core/perf.h"
@@ -272,6 +273,36 @@ bool MemoryFrameSource::read_frame(std::uint8_t* dst_rgb) {
   std::memcpy(dst_rgb, rgb_ + std::size_t(cursor_) * frame_bytes_, frame_bytes_);
   ++cursor_;
   return true;
+}
+
+void MemoryFrameSink::open(int width, int height, int expected_frames, double fps, const VideoAudioSource& audio, int,
+                           int) {
+  if (width <= 0 || height <= 0 || expected_frames < 0) fail("MemoryFrameSink::open: invalid dimensions");
+  width_ = width, height_ = height, expected_frames_ = expected_frames, fps_ = fps > 0.0 ? fps : 24.0;
+  frame_bytes_ = os::checked_rgb_bytes(1, height, width);
+  frames_.clear();
+  frames_written_ = 0;
+  audio_.clear();
+  audio_rate_ = 0;
+  if (expected_frames > 0) {
+    const std::size_t total = os::checked_rgb_bytes(expected_frames, height, width);
+    gpu::require_host_memory(total, "frame buffer");
+    frames_.reserve(total);
+  }
+  if (audio.kind == AudioSourceKind::pcm_f32 && audio.pcm.pcm && audio.pcm.samples > 0 && audio.pcm.rate > 0) {
+    audio_.assign(audio.pcm.pcm, audio.pcm.pcm + std::size_t(audio.pcm.samples) * 2u);
+    audio_rate_ = audio.pcm.rate;
+  }
+  open_ = true, finished_ = false;
+}
+
+void MemoryFrameSink::write_frame(const std::uint8_t* rgb) {
+  if (!open_) fail("MemoryFrameSink::write_frame: sink is not open");
+  if (!rgb) fail("MemoryFrameSink::write_frame: null RGB frame");
+  if (frames_.size() + frame_bytes_ > frames_.capacity())
+    gpu::require_host_memory(frames_.size() + frame_bytes_, "frame buffer");
+  frames_.insert(frames_.end(), rgb, rgb + frame_bytes_);
+  ++frames_written_;
 }
 
 VideoReader::VideoReader(fs::path path, const std::atomic<bool>* cancel)

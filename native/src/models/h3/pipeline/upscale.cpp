@@ -176,42 +176,13 @@ void init_refvsr_canvas(const std::uint8_t* rgb, int src_frames, int src_w, int 
 void crop_refvsr_decoded(const RefvsrFraming& f, std::span<const float> orig_audio, int orig_audio_samples,
                          int orig_audio_rate, engine::Decoded& decoded) {
   if (!f.active || decoded.frames.empty()) return;
-  if (decoded.width != f.stage2_width || decoded.height != f.stage2_height || decoded.frame_count != f.native_frames)
-    throw std::runtime_error("refvsr: decoded output geometry does not match framing plan");
-  const bool need_spatial = (f.crop_x != 0 || f.crop_y != 0 || f.out_width != decoded.width ||
-                             f.out_height != decoded.height);
-  if (need_spatial) {
-    const std::size_t src_stride = std::size_t(decoded.width) * 3;
-    const std::size_t src_frame = std::size_t(decoded.height) * src_stride;
-    const std::size_t dst_stride = std::size_t(f.out_width) * 3;
-    const std::size_t dst_frame = std::size_t(f.out_height) * dst_stride;
-    std::vector<std::uint8_t> cropped(std::size_t(f.src_frames) * dst_frame);
-    for (int fi = 0; fi < f.src_frames; ++fi) {
-      const std::uint8_t* sf = decoded.frames.data() + std::size_t(fi) * src_frame;
-      std::uint8_t* df = cropped.data() + std::size_t(fi) * dst_frame;
-      for (int y = 0; y < f.out_height; ++y) {
-        std::memcpy(df + std::size_t(y) * dst_stride,
-                    sf + std::size_t(f.crop_y + y) * src_stride + std::size_t(f.crop_x) * 3, dst_stride);
-      }
-    }
-    decoded.frames = std::move(cropped);
-    decoded.width = f.out_width;
-    decoded.height = f.out_height;
-  } else if (f.src_frames < decoded.frame_count) {
-    decoded.frames.resize(std::size_t(f.src_frames) * std::size_t(decoded.height) * std::size_t(decoded.width) * 3);
+  CanvasState cv;
+  cv.active = true, cv.refvsr_framing = f;
+  if (!orig_audio.empty() && orig_audio_samples > 0 && orig_audio_rate > 0) {
+    cv.audio.assign(orig_audio.begin(), orig_audio.end());
+    cv.audio_samples = orig_audio_samples, cv.audio_rate = orig_audio_rate, cv.encode_audio_locked = true;
   }
-  decoded.frame_count = f.src_frames;
-  if (!decoded.audio.empty()) {
-    if (!orig_audio.empty() && orig_audio_samples > 0 && orig_audio_rate > 0) {
-      const int target = int(std::llround(double(f.src_frames) / 24.0 * double(orig_audio_rate)));
-      const int keep = std::clamp(std::min(orig_audio_samples, target), 0, int(orig_audio.size() / 2));
-      decoded.audio.assign(orig_audio.begin(), orig_audio.begin() + std::ptrdiff_t(keep) * 2);
-      decoded.audio_rate = orig_audio_rate;
-    } else if (decoded.audio_rate > 0) {
-      const std::size_t target = std::size_t(std::llround(double(f.src_frames) / 24.0 * double(decoded.audio_rate)));
-      if (decoded.audio.size() > target * 2) decoded.audio.resize(target * 2);
-    }
-  }
+  composite_canvas(cv, {}, decoded);
 }
 
 plan::Settings stage2_attention(const model::Options& opts, const plan::Settings& base) noexcept {

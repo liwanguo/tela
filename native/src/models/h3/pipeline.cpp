@@ -564,7 +564,8 @@ class H3Pipeline final : public engine::Pipeline {
             .supports_controlnet = has_audio,
             .supports_dials = true,
             .supports_prompt_refs = true,
-            .supports_spectral_trace = true};
+            .supports_spectral_trace = true,
+            .supports_streaming_sink = true};
   }
 
   engine::RenderMeta meta() const override {
@@ -675,6 +676,13 @@ class H3Pipeline final : public engine::Pipeline {
   }
 
   engine::RenderResult render(const tela_inputs& in, cudaStream_t stream, tela_progress_fn fn, void* ctx) override {
+    return render_stream(in, {}, stream, fn, ctx);
+  }
+
+  engine::RenderResult render_stream(const tela_inputs& in, const engine::RenderIO& io, cudaStream_t stream,
+                                     tela_progress_fn fn, void* ctx) override {
+    if (io.source != nullptr)
+      throw engine::ValidationError("h3: streaming FrameSource is not supported", "source");
     if (!is_ready_)
       throw std::runtime_error("the engine has no weights loaded: the last tela_set failed, set valid options again");
     models::h3::check_inputs(in);
@@ -716,8 +724,17 @@ class H3Pipeline final : public engine::Pipeline {
         models::h3::resolve_inputs(options_, model_, s);
         if (!options_.skips_decode() && !s.eff_pack.is_lock_video && s.geometry.frames > 0 && s.geometry.height > 0 &&
             s.geometry.width > 0) {
-          gpu::require_host_memory(os::checked_rgb_bytes(s.geometry.frames, s.geometry.height, s.geometry.width),
-                               "h3 decoded video frames");
+          const std::size_t audio_pcm =
+              s.geometry.audio_t > 0 ? (std::size_t(s.geometry.audio_t) * 1104u * 2u * sizeof(float)) : 0;
+          const std::size_t need_host =
+              io.sink != nullptr
+                  ? vram::sat_add(vram::sat_add(vae::Decoder::chunk_host_bytes(s.geometry.video_t, s.geometry.height / 16,
+                                                                               s.geometry.width / 16),
+                                                vae::Decoder::chunk_host_bytes(s.geometry.video_t, s.geometry.height / 16,
+                                                                               s.geometry.width / 16)),
+                                  audio_pcm)
+                  : os::checked_rgb_bytes(s.geometry.frames, s.geometry.height, s.geometry.width);
+          gpu::require_host_memory(need_host, "h3 decoded video frames");
         }
         engine::Codecs& codecs = ensure_codecs(stream);
         stop_text_prefault();
@@ -781,7 +798,7 @@ class H3Pipeline final : public engine::Pipeline {
       }
     }
     engine::Decoded decoded;
-    if (!in.request && !skip_decode) decoded = decode_outputs(s, dit_result, stream, out);
+    if (!in.request && !skip_decode) decoded = decode_outputs(s, dit_result, io.sink, stream, out);
 
     out.peak_bytes = std::max({s.dit_peak_bytes, mapped_vram_bytes(model_), engine::current_vram_used_bytes(options_.device)});
     if (!options_.is_oneshot && model_.profile.residency == gpu::Residency::park) park_heaps(model_, stream);
@@ -1215,8 +1232,8 @@ class H3Pipeline final : public engine::Pipeline {
     return dit_res;
   }
 
-  engine::Decoded decode_outputs(RenderState& s, const model::Result& dit_res, cudaStream_t stream,
-                                 engine::RenderResult& out) {
+  engine::Decoded decode_outputs(RenderState& s, const model::Result& dit_res, engine::FrameSink* io_sink,
+                                 cudaStream_t stream, engine::RenderResult& out) {
     engine::Codecs& codecs = ensure_codecs();
     ScopeGuard finish_decode{[&] { codecs.finish_decode(); }};
     const std::size_t decode_scratch =
@@ -1247,33 +1264,59 @@ class H3Pipeline final : public engine::Pipeline {
     }
     if (!s.eff_pack.is_lock_video && dit_res.dwd_frames.empty() && s.request.video_t > 0 && s.request.video_h > 0 &&
         s.request.video_w > 0) {
+      const std::size_t audio_pcm =
+          s.request.audio_t > 0 ? (std::size_t(s.request.audio_t) * 1104u * 2u * sizeof(float)) : 0;
       const int dec_frames = (s.request.video_t == 1 && !options_.image_vae.empty())
                                  ? 1
                                  : vae::Decoder::output_frames(s.request.video_t);
-      gpu::require_host_memory(os::checked_rgb_bytes(dec_frames, s.request.video_h * 16, s.request.video_w * 16),
-                           "h3 decoded video frames");
+      const std::size_t need_host =
+          io_sink != nullptr
+              ? vram::sat_add(vram::sat_add(vae::Decoder::chunk_host_bytes(s.request.video_t, s.request.video_h, s.request.video_w),
+                                            vae::Decoder::chunk_host_bytes(s.request.video_t, s.request.video_h, s.request.video_w)),
+                              audio_pcm)
+              : os::checked_rgb_bytes(dec_frames, s.request.video_h * 16, s.request.video_w * 16);
+      gpu::require_host_memory(need_host, "h3 decoded video frames");
     }
     const auto mark = Clock::now();
     engine::Decoded decoded;
+    std::vector<std::uint8_t> mid_frame_rgb;
     {
       perf::Range nvtx_vae("vae_decode");
-      decoded = codecs.decode(dit_res, s.request, s.eff, s.geometry, model_.arena, stream, s.eff_pack.audio_mode,
-                              s.eff_pack.audio_window, s.eff_pack.is_lock_video);
+      if (s.eff_pack.is_lock_video) {
+        decoded = codecs.decode(dit_res, s.request, s.eff, s.geometry, model_.arena, stream, s.eff_pack.audio_mode,
+                                s.eff_pack.audio_window, true, nullptr, cancel_flag_);
+      } else {
+        std::optional<engine::MemoryFrameSink> mem_sink;
+        engine::FrameSink* base_sink = io_sink;
+        if (!base_sink) {
+          mem_sink.emplace();
+          base_sink = &*mem_sink;
+        }
+        models::h3::CanvasCompositeSink comp_sink(*base_sink, s.canvas, options_.mask, true,
+                                                  s.relay.fn ? &mid_frame_rgb : nullptr);
+        decoded = codecs.decode(dit_res, s.request, s.eff, s.geometry, model_.arena, stream, s.eff_pack.audio_mode,
+                                s.eff_pack.audio_window, false, &comp_sink, cancel_flag_);
+        decoded.width = comp_sink.out_width();
+        decoded.height = comp_sink.out_height();
+        decoded.frame_count = comp_sink.out_frames();
+        if (!comp_sink.adjusted_audio().empty()) {
+          decoded.audio = comp_sink.adjusted_audio();
+          decoded.audio_rate = comp_sink.adjusted_audio_rate();
+        }
+        if (mem_sink) decoded.frames = std::move(mem_sink->frames());
+        else out.streamed_output = true;
+      }
     }
     s.dit_peak_bytes = std::max(s.dit_peak_bytes, engine::current_vram_used_bytes(options_.device));
-    if (!s.eff_pack.is_lock_video) models::h3::composite_canvas(s.canvas, options_.mask, decoded);
     out.decode_ms = since_ms(mark);
     if (s.relay.fn) {
       s.relay.base.decode_ms = out.decode_ms;
-      if (!decoded.frames.empty() && decoded.frame_count > 0 && decoded.width > 0 && decoded.height > 0) {
-        const int idx = decoded.frame_count / 2;
-        const std::size_t fbytes = std::size_t(decoded.width) * std::size_t(decoded.height) * 3;
-        if (std::size_t(idx + 1) * fbytes <= decoded.frames.size()) {
-          s.relay.base.decoded_rgb = decoded.frames.data() + std::size_t(idx) * fbytes;
-          s.relay.base.decoded_w = decoded.width, s.relay.base.decoded_h = decoded.height;
-        }
+      if (!mid_frame_rgb.empty() && decoded.width > 0 && decoded.height > 0) {
+        s.relay.base.decoded_rgb = mid_frame_rgb.data();
+        s.relay.base.decoded_w = decoded.width, s.relay.base.decoded_h = decoded.height;
       }
       s.relay.emit(TELA_STAGE_DECODE_DONE, out.decode_ms);
+      s.relay.base.decoded_rgb = nullptr;
     }
     return decoded;
   }
@@ -1519,7 +1562,8 @@ const engine::Family& family() {
                                  .supports_controlnet = has_audio,
                                  .supports_dials = true,
                                  .supports_prompt_refs = true,
-                                 .supports_spectral_trace = true};
+                                 .supports_spectral_trace = true,
+                                 .supports_streaming_sink = true};
       },
       .options = &model::option_defs,
       .validate = &validate_options,

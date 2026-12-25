@@ -422,15 +422,14 @@ class RelayVsrPipeline final : public engine::Pipeline {
       pass2_src = &*mem_src;
     }
 
-    const std::size_t out_frame_bytes = os::checked_rgb_bytes(1, out_h, out_w);
     const bool need_resize = (out_h != native_h || out_w != native_w);
-    if (io.sink != nullptr) {
-      io.sink->open(out_w, out_h, t_in, double(in_fps > 0.f ? in_fps : 24.f), {}, fps_num, fps_den);
-    } else {
-      const std::size_t total_out_bytes = os::checked_rgb_bytes(t_in, out_h, out_w);
-      gpu::require_host_memory(total_out_bytes, "relayvsr output frames");
-      res.frames.resize(total_out_bytes);
+    std::optional<engine::MemoryFrameSink> mem_sink;
+    engine::FrameSink* active_sink = io.sink;
+    if (!active_sink) {
+      mem_sink.emplace();
+      active_sink = &*mem_sink;
     }
+    active_sink->open(out_w, out_h, t_in, double(in_fps > 0.f ? in_fps : 24.f), {}, fps_num, fps_den);
 
     struct Pass2ReadCtx {
       engine::FrameSource* src;
@@ -441,17 +440,10 @@ class RelayVsrPipeline final : public engine::Pipeline {
 
     struct Pass2WriteCtx {
       engine::FrameSink* sink;
-      std::uint8_t* dst_base;
-      std::size_t out_frame_bytes;
-      int native_w;
-      int native_h;
-      int out_w;
-      int out_h;
+      int native_w, native_h, out_w, out_h;
       bool need_resize;
-      int written;
-      int expected;
-    } wctx{io.sink, res.frames.empty() ? nullptr : res.frames.data(), out_frame_bytes,
-           native_w, native_h, out_w, out_h, need_resize, 0, t_in};
+      int written, expected;
+    } wctx{active_sink, native_w, native_h, out_w, out_h, need_resize, 0, t_in};
     auto write_cb = [](void* raw, const std::uint8_t* native_rgb) {
       auto* w = static_cast<Pass2WriteCtx*>(raw);
       TELA_CHECK(w->written < w->expected, "relayvsr: Pass-2 emitted more frames than Pass-1");
@@ -461,11 +453,7 @@ class RelayVsrPipeline final : public engine::Pipeline {
         resized = tela::vae::fit_frames(native_rgb, 1, w->native_w, w->native_h, w->out_w, w->out_h);
         emit_rgb = resized.data();
       }
-      if (w->sink != nullptr) {
-        w->sink->write_frame(emit_rgb);
-      } else {
-        std::memcpy(w->dst_base + std::size_t(w->written) * w->out_frame_bytes, emit_rgb, w->out_frame_bytes);
-      }
+      w->sink->write_frame(emit_rgb);
       ++w->written;
     };
 
@@ -478,10 +466,9 @@ class RelayVsrPipeline final : public engine::Pipeline {
                                          std::to_string(t_in) + ", got " + std::to_string(wctx.written) + ")");
 
     if (io.source != nullptr) io.source->close();
-    if (io.sink != nullptr) {
-      io.sink->finish();
-      res.streamed_output = true;
-    }
+    active_sink->finish();
+    if (io.sink != nullptr) res.streamed_output = true;
+    else res.frames = std::move(mem_sink->frames());
 
     res.decode_ms = elapsed_ms(t_dec0);
     res.frame_count = t_in;

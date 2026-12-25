@@ -113,6 +113,33 @@ class MemoryFrameSource final : public FrameSource {
   int cursor_ = 0;
 };
 
+class MemoryFrameSink final : public FrameSink {
+ public:
+  MemoryFrameSink() = default;
+  void open(int width, int height, int expected_frames, double fps,
+            const VideoAudioSource& audio = {}, int fps_num = 0, int fps_den = 0) override;
+  void write_frame(const std::uint8_t* rgb) override;
+  void finish() override { finished_ = true; }
+
+  int width() const noexcept { return width_; }
+  int height() const noexcept { return height_; }
+  int frame_count() const noexcept { return frames_written_; }
+  double fps() const noexcept { return fps_; }
+  bool is_finished() const noexcept { return finished_; }
+  std::vector<std::uint8_t>& frames() noexcept { return frames_; }
+  const std::vector<std::uint8_t>& frames() const noexcept { return frames_; }
+  std::vector<float>& audio() noexcept { return audio_; }
+  int audio_rate() const noexcept { return audio_rate_; }
+
+ private:
+  std::vector<std::uint8_t> frames_;
+  std::vector<float> audio_;
+  int width_ = 0, height_ = 0, expected_frames_ = 0, frames_written_ = 0, audio_rate_ = 0;
+  double fps_ = 24.0;
+  std::size_t frame_bytes_ = 0;
+  bool open_ = false, finished_ = false;
+};
+
 class VideoReader final : public FrameSource {
  public:
   explicit VideoReader(std::filesystem::path path, const std::atomic<bool>* cancel = nullptr);

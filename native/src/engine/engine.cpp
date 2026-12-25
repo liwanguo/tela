@@ -185,35 +185,35 @@ ResolvedUpscaler resolve_and_validate_upscaler(const Options& base, const ModelS
 struct StageTransfer {
   std::vector<std::uint8_t> frames;
   std::shared_ptr<SpillSession> spill_session;
-  SpillRange spilled_frames;
-  int frame_count = 0;
-  int width = 0;
-  int height = 0;
+  std::vector<SpillRange> spilled_ranges;
+  int frame_count = 0, width = 0, height = 0, audio_rate = 0;
   float fps = 0.f;
   std::vector<float> audio;
-  int audio_rate = 0;
-  double encode_ms = 0.0;
-  double pack_ms = 0.0;
-  double sample_ms = 0.0;
-  double decode_ms = 0.0;
-  double restore_ms = 0.0;
+  double encode_ms = 0.0, pack_ms = 0.0, sample_ms = 0.0, decode_ms = 0.0, restore_ms = 0.0;
   std::vector<double> step_ms;
   std::size_t peak_bytes = 0;
 
+  bool has_spilled() const noexcept { return !spilled_ranges.empty() && spilled_ranges[0].file != nullptr; }
+
   void materialize_frames() {
-    if (!frames.empty() || spilled_frames.bytes == 0 || !spilled_frames.file) return;
-    gpu::require_host_memory(spilled_frames.bytes, "upscaler stage transfer materialize");
-    frames.resize(spilled_frames.bytes);
-    spilled_frames.file->read_cached(spilled_frames.file_offset, frames.data(), spilled_frames.bytes);
-    spilled_frames = {};
+    if (!frames.empty() || !has_spilled()) return;
+    const std::size_t total = os::checked_rgb_bytes(frame_count, height, width);
+    gpu::require_host_memory(total, "upscaler stage transfer materialize");
+    frames.resize(total);
+    std::size_t off = 0;
+    for (const SpillRange& r : spilled_ranges) {
+      r.file->read_cached(r.file_offset, frames.data() + off, r.bytes);
+      off += r.bytes;
+    }
+    spilled_ranges.clear();
     spill_session.reset();
   }
 };
 
 class SpillFrameSource final : public FrameSource {
  public:
-  SpillFrameSource(const SpillRange& range, int frames, int width, int height, double fps)
-      : range_(range), frames_(frames), width_(width), height_(height), fps_(fps),
+  SpillFrameSource(std::span<const SpillRange> ranges, int frames, int width, int height, double fps)
+      : ranges_(ranges.begin(), ranges.end()), frames_(frames), width_(width), height_(height), fps_(fps),
         frame_bytes_(os::checked_rgb_bytes(1, height, width)) {}
 
   int width() const noexcept override { return width_; }
@@ -222,20 +222,60 @@ class SpillFrameSource final : public FrameSource {
   double fps() const noexcept override { return fps_; }
   bool read_frame(std::uint8_t* dst_rgb) override {
     if (cursor_ >= frames_) return false;
-    range_.file->read_cached(range_.file_offset + std::size_t(cursor_) * frame_bytes_, dst_rgb, frame_bytes_);
+    const bool per_frame = ranges_.size() == static_cast<std::size_t>(frames_);
+    const SpillRange& r = per_frame ? ranges_[static_cast<std::size_t>(cursor_)] : ranges_[0];
+    r.file->read_cached(r.file_offset + (per_frame ? 0 : std::size_t(cursor_) * frame_bytes_), dst_rgb, frame_bytes_);
     ++cursor_;
     return true;
   }
   void reset() override { cursor_ = 0; }
 
  private:
-  SpillRange range_;
-  int frames_ = 0;
-  int width_ = 0;
-  int height_ = 0;
+  std::vector<SpillRange> ranges_;
+  int frames_ = 0, width_ = 0, height_ = 0, cursor_ = 0;
   double fps_ = 24.0;
   std::size_t frame_bytes_ = 0;
-  int cursor_ = 0;
+};
+
+class SpillFrameSink final : public FrameSink {
+ public:
+  explicit SpillFrameSink(fs::path spill_root) : spill_root_(std::move(spill_root)) {}
+  void open(int width, int height, int expected_frames, double fps, const VideoAudioSource& audio, int, int) override {
+    width_ = width, height_ = height, fps_ = fps > 0.0 ? fps : 24.0;
+    frame_bytes_ = os::checked_rgb_bytes(1, height, width);
+    const std::size_t est = expected_frames > 0 ? os::checked_rgb_bytes(expected_frames, height, width) : frame_bytes_;
+    session_ = SpillSession::open(spill_root_, vram::sat_add(est, std::size_t(64) << 20));
+    ranges_.clear();
+    if (expected_frames > 0) ranges_.reserve(static_cast<std::size_t>(expected_frames));
+    audio_.clear(), audio_rate_ = 0;
+    if (audio.kind == AudioSourceKind::pcm_f32 && audio.pcm.pcm && audio.pcm.samples > 0 && audio.pcm.rate > 0) {
+      audio_.assign(audio.pcm.pcm, audio.pcm.pcm + std::size_t(audio.pcm.samples) * 2u);
+      audio_rate_ = audio.pcm.rate;
+    }
+  }
+  void write_frame(const std::uint8_t* rgb) override {
+    ranges_.push_back(session_->write_host(reinterpret_cast<const std::byte*>(rgb), frame_bytes_));
+  }
+  void finish() override { finished_ = true; }
+  bool is_finished() const noexcept { return finished_; }
+  int width() const noexcept { return width_; }
+  int height() const noexcept { return height_; }
+  int frame_count() const noexcept { return static_cast<int>(ranges_.size()); }
+  double fps() const noexcept { return fps_; }
+  std::shared_ptr<SpillSession> session() const noexcept { return session_; }
+  std::vector<SpillRange>& ranges() noexcept { return ranges_; }
+  std::vector<float>& audio() noexcept { return audio_; }
+  int audio_rate() const noexcept { return audio_rate_; }
+
+ private:
+  fs::path spill_root_;
+  std::shared_ptr<SpillSession> session_;
+  std::vector<SpillRange> ranges_;
+  std::vector<float> audio_;
+  int width_ = 0, height_ = 0, audio_rate_ = 0;
+  double fps_ = 24.0;
+  std::size_t frame_bytes_ = 0;
+  bool finished_ = false;
 };
 
 class AudioAttachSink final : public FrameSink {
@@ -637,7 +677,17 @@ void render_stream(tela_engine& e, const tela_inputs& in, const RenderIO& io, te
   const tela_progress_fn stage1_fn = (e.upscaler_family && e.progress_fn) ? +suppress_done_fn : e.progress_fn;
   void* stage1_ctx = (e.upscaler_family && e.progress_fn) ? static_cast<void*>(&suppress_done) : e.progress_ctx;
 
-  const RenderIO stage1_io = e.upscaler_family ? RenderIO{io.source, nullptr} : io;
+  const bool stream_stage1_to_spill =
+      e.upscaler_family != nullptr && e.pipeline->spec().supports_streaming_sink &&
+      e.upscaler_spec.supports_streaming_source;
+  std::optional<SpillFrameSink> stage1_spill_sink;
+  if (stream_stage1_to_spill) {
+    const fs::path spill_root =
+        e.options.has_explicit_spill_dir ? e.options.spill_dir : parse::default_spill_dir();
+    stage1_spill_sink.emplace(spill_root);
+  }
+  const RenderIO stage1_io =
+      e.upscaler_family ? RenderIO{io.source, stage1_spill_sink ? &*stage1_spill_sink : nullptr} : io;
 
   RenderResult base;
   RenderMeta base_meta;
@@ -665,13 +715,19 @@ void render_stream(tela_engine& e, const tela_inputs& in, const RenderIO& io, te
     validate_upscaler_dimensionality(base.frame_count, e.upscaler_spec);
 
     StageTransfer xfer;
-    xfer.frames = std::move(base.frames);
-    xfer.frame_count = base.frame_count;
-    xfer.width = base.width;
-    xfer.height = base.height;
-    xfer.fps = base.fps;
-    xfer.audio = std::move(base.audio);
-    xfer.audio_rate = base.audio_rate;
+    if (stage1_spill_sink && base.streamed_output && stage1_spill_sink->is_finished()) {
+      xfer.spill_session = stage1_spill_sink->session();
+      xfer.spilled_ranges = std::move(stage1_spill_sink->ranges());
+      xfer.frame_count = stage1_spill_sink->frame_count();
+      xfer.width = stage1_spill_sink->width(), xfer.height = stage1_spill_sink->height();
+      xfer.fps = base.fps > 0.f ? base.fps : float(stage1_spill_sink->fps());
+      xfer.audio = !base.audio.empty() ? std::move(base.audio) : std::move(stage1_spill_sink->audio());
+      xfer.audio_rate = base.audio_rate > 0 ? base.audio_rate : stage1_spill_sink->audio_rate();
+    } else {
+      xfer.frames = std::move(base.frames);
+      xfer.frame_count = base.frame_count, xfer.width = base.width, xfer.height = base.height, xfer.fps = base.fps;
+      xfer.audio = std::move(base.audio), xfer.audio_rate = base.audio_rate;
+    }
     xfer.encode_ms = base.encode_ms;
     xfer.pack_ms = base.pack_ms;
     xfer.sample_ms = base.sample_ms;
@@ -687,8 +743,8 @@ void render_stream(tela_engine& e, const tela_inputs& in, const RenderIO& io, te
       const fs::path spill_root =
           e.options.has_explicit_spill_dir ? e.options.spill_dir : parse::default_spill_dir();
       xfer.spill_session = SpillSession::open(spill_root, xfer.frames.size() + (std::size_t(64) << 20));
-      xfer.spilled_frames = xfer.spill_session->write_host(
-          reinterpret_cast<const std::byte*>(xfer.frames.data()), xfer.frames.size());
+      xfer.spilled_ranges = {
+          xfer.spill_session->write_host(reinterpret_cast<const std::byte*>(xfer.frames.data()), xfer.frames.size())};
       std::vector<std::uint8_t>().swap(xfer.frames);
     }
 
@@ -729,7 +785,7 @@ void render_stream(tela_engine& e, const tela_inputs& in, const RenderIO& io, te
     RenderResult hr;
     {
       perf::RunScope perf_stage2;
-      if (xfer.spilled_frames.bytes > 0) {
+      if (xfer.has_spilled()) {
         perf::state().note("upscaler_stage_spilled", "StageTransfer frames spilled to disk to stay under host RAM cap");
       }
 
@@ -760,8 +816,8 @@ void render_stream(tela_engine& e, const tela_inputs& in, const RenderIO& io, te
 
       if (stream_stage2_src) {
         const double stage_fps = xfer.fps > 0.f ? double(xfer.fps) : 24.0;
-        if (xfer.spilled_frames.bytes > 0 && xfer.spilled_frames.file) {
-          spill_src.emplace(xfer.spilled_frames, xfer.frame_count, xfer.width, xfer.height, stage_fps);
+        if (xfer.has_spilled()) {
+          spill_src.emplace(xfer.spilled_ranges, xfer.frame_count, xfer.width, xfer.height, stage_fps);
           stage2_io.source = &*spill_src;
         } else {
           mem_src.emplace(xfer.frames.data(), xfer.frame_count, xfer.width, xfer.height, stage_fps);

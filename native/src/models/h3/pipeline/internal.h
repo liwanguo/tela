@@ -125,6 +125,35 @@ void encode_canvas(const model::Options& opts, model::Model& model, engine::Code
                    CanvasState& canvas, cudaStream_t stream, engine::RenderResult& out);
 void composite_canvas(const CanvasState& canvas, const engine::MaskSpec& mask, engine::Decoded& decoded);
 
+class CanvasCompositeSink final : public engine::FrameSink {
+ public:
+  CanvasCompositeSink(engine::FrameSink& inner, const CanvasState& canvas, const engine::MaskSpec& mask,
+                      bool enabled = true, std::vector<std::uint8_t>* mid_frame_rgb = nullptr) noexcept
+      : inner_(inner), canvas_(canvas), mask_(mask), enabled_(enabled), mid_frame_rgb_(mid_frame_rgb) {}
+
+  void open(int width, int height, int expected_frames, double fps, const engine::VideoAudioSource& audio = {},
+            int fps_num = 0, int fps_den = 0) override;
+  void write_frame(const std::uint8_t* rgb) override;
+  void finish() override { inner_.finish(); }
+
+  int out_width() const noexcept { return out_w_; }
+  int out_height() const noexcept { return out_h_; }
+  int out_frames() const noexcept { return out_f_; }
+  const std::vector<float>& adjusted_audio() const noexcept { return adjusted_audio_; }
+  int adjusted_audio_rate() const noexcept { return adjusted_audio_rate_; }
+
+ private:
+  engine::FrameSink& inner_;
+  const CanvasState& canvas_;
+  engine::MaskSpec mask_;
+  bool enabled_ = true;
+  std::vector<std::uint8_t>* mid_frame_rgb_ = nullptr;
+  std::vector<std::uint8_t> scratch_;
+  std::vector<float> adjusted_audio_;
+  int adjusted_audio_rate_ = 0;
+  int dec_w_ = 0, dec_h_ = 0, out_w_ = 0, out_h_ = 0, out_f_ = 0, frame_idx_ = 0, mid_idx_ = -1;
+};
+
 enum class WeightAction : std::uint8_t { keep, rebranch, reload_same_device, reload_new_device };
 enum class CodecAction : std::uint8_t { keep, reconfigure_retention, reset };
 
