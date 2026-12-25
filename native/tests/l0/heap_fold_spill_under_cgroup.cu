@@ -5,7 +5,8 @@
 #include "core/pinned_uploader.h"
 #include "core/ring.h"
 #include "core/spill_file.h"
-#include "models/common/vram.h"
+#include "core/capacity.h"
+#include "gpu/memory_plan.h"
 
 #include <cuda_runtime.h>
 

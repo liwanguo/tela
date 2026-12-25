@@ -14,7 +14,7 @@
 #include "kernels/attn/attn.h"
 #include "kernels/attn/chunked.h"
 #include "models/common/sampler.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/h3/dit_graph.h"
 #include "models/h3/dit_liteca.h"
 #include "models/h3/dit_spectral.h"
@@ -1525,7 +1525,18 @@ FitEstimate estimate_fit(const Model& model, int rows, int text, int ref_rows, i
         return extra + guidance_bytes;
       });
   const std::size_t floor_bytes = vram::steady_floor_bytes(model.profile.facts.is_wddm, model.profile.facts.vram);
-  return {c.plan.picked.index >= 0, vram::sat_add(c.plan.picked.peak_bytes, floor_bytes)};
+  const std::size_t total_peak = vram::sat_add(c.plan.picked.peak_bytes, floor_bytes);
+  if (c.plan.picked.index < 0) return {false, total_peak};
+  const gpu::Snapshot snap{
+      .limits = {{{gpu::ResourceKind::device, 0},
+                  {.free_bytes = vram::sat_add(c.plan.budget, floor_bytes), .floor_bytes = floor_bytes},
+                  true,
+                  false}},
+  };
+  const std::array<gpu::PhaseCost, 1> costs{{
+      {.phase = gpu::Phase::sample, .step = 0, .resource = {gpu::ResourceKind::device, 0}, .acquire_bytes = c.plan.picked.peak_bytes},
+  }};
+  return {static_cast<bool>(gpu::plan_memory(snap, costs)), total_peak};
 }
 
 void prepare(Model& model, const Request& request, const plan::Settings& attention, std::size_t stage_bytes,

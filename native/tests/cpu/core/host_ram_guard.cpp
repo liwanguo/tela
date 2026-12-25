@@ -2,6 +2,7 @@
 #include "core/os.h"
 #include "core/parse.h"
 #include "engine/media.h"
+#include "gpu/memory_plan.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -39,21 +40,21 @@ void test_headroom_and_synthetic_commit_cap() {
   const os::HostMemInfo unknown{};
   require(os::host_alloc_headroom_bytes(unknown) == std::numeric_limits<std::size_t>::max(),
           "total_bytes==0 returns SIZE_MAX headroom");
-  os::require_host_ram(std::size_t(100) * GiB, "unknown_host", &unknown);
+  gpu::verify_host_fit(std::size_t(100) * GiB, "unknown_host", unknown);
 
   const os::HostMemInfo tight_commit{64 * GiB, 48 * GiB, 10 * GiB, 0};
   const std::size_t reserve64 = os::host_reserve_bytes(64 * GiB);
   require(os::host_alloc_headroom_bytes(tight_commit) == 10 * GiB - reserve64,
           "commit_available_bytes < available_bytes governs headroom");
-  os::require_host_ram(10 * GiB - reserve64, "fits_commit", &tight_commit);
-  const std::string err = error_of([&] { os::require_host_ram(10 * GiB - reserve64 + 1, "exceeds_commit", &tight_commit); });
+  gpu::verify_host_fit(10 * GiB - reserve64, "fits_commit", tight_commit);
+  const std::string err = error_of([&] { gpu::verify_host_fit(10 * GiB - reserve64 + 1, "exceeds_commit", tight_commit); });
   require(err.find("commit_available=") != std::string::npos && err.find("exceeds_commit") != std::string::npos,
           "commit-capped error names commit_available and label: " + err);
 
   const os::HostMemInfo host32{32 * GiB, 24 * GiB, 24 * GiB, 0};
   const std::size_t clip_4k = os::checked_rgb_bytes(3898, 2160, 3840);
   for (const char* family_label : {"relayvsr output frames", "seedvr2 materialized clip", "h3 decoded video frames"}) {
-    const std::string ferr = error_of([&] { os::require_host_ram(clip_4k, family_label, &host32); });
+    const std::string ferr = error_of([&] { gpu::verify_host_fit(clip_4k, family_label, host32); });
     require(ferr.find(family_label) != std::string::npos && ferr.find("GiB") != std::string::npos,
             std::string("3898x3840x2160 rejected on ") + family_label + ": " + ferr);
   }

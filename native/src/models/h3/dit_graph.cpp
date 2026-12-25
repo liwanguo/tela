@@ -8,7 +8,7 @@
 #include "core/duty.h"
 #include "core/log.h"
 #include "core/perf.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "nn/linear.h"
 
 #include <algorithm>

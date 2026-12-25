@@ -10,7 +10,8 @@
 #include "core/safetensors.h"
 #include "engine/media.h"
 #include "models/common/fit.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
+#include "gpu/profile.h"
 #include "models/relayvsr/config.h"
 #include "models/relayvsr/dit.h"
 #include "models/relayvsr/flash_vae.h"
@@ -249,7 +250,7 @@ class RelayVsrPipeline final : public engine::Pipeline {
     const auto [init_out_h, init_out_w] = resolve_out_dims(std::max(1, init_frames_hint));
 
     if (io.source == nullptr && io.sink == nullptr) {
-      os::require_host_ram(os::checked_rgb_bytes(t_in, init_out_h, init_out_w), "relayvsr output frames");
+      gpu::require_host_memory(os::checked_rgb_bytes(t_in, init_out_h, init_out_w), "relayvsr output frames");
     }
 
     engine::ProgressMeta pm{
@@ -273,7 +274,7 @@ class RelayVsrPipeline final : public engine::Pipeline {
       while (io.source->read_frame(cur.data())) {
         throw_if_cancelled(cancel_flag_);
         if ((t_in % opts_.interval) == 0) {
-          os::require_host_ram(kf_host.size() + in_frame_bytes, "relayvsr keyframes");
+          gpu::require_host_memory(kf_host.size() + in_frame_bytes, "relayvsr keyframes");
           keyframes.push_back(t_in);
           kf_host.insert(kf_host.end(), cur.begin(), cur.end());
         }
@@ -282,14 +283,14 @@ class RelayVsrPipeline final : public engine::Pipeline {
       }
       if (t_in <= 0) throw parse::ValidationError("relayvsr: input video has 0 frames");
       if (((t_in - 1) % opts_.interval) != 0) {
-        os::require_host_ram(kf_host.size() + in_frame_bytes, "relayvsr keyframes");
+        gpu::require_host_memory(kf_host.size() + in_frame_bytes, "relayvsr keyframes");
         keyframes.push_back(t_in - 1);
         kf_host.insert(kf_host.end(), last.begin(), last.end());
       }
     } else {
       keyframes = relay_keyframes(t_in, opts_.interval);
       const std::size_t kf_bytes = os::checked_rgb_bytes(int(keyframes.size()), h_in, w_in);
-      os::require_host_ram(kf_bytes, "relayvsr keyframes");
+      gpu::require_host_memory(kf_bytes, "relayvsr keyframes");
       kf_host.resize(kf_bytes);
       for (std::size_t i = 0; i < keyframes.size(); ++i) {
         std::memcpy(kf_host.data() + i * in_frame_bytes,
@@ -299,7 +300,7 @@ class RelayVsrPipeline final : public engine::Pipeline {
 
     const auto [out_h, out_w] = resolve_out_dims(t_in);
     if (io.sink == nullptr) {
-      os::require_host_ram(os::checked_rgb_bytes(t_in, out_h, out_w), "relayvsr output frames");
+      gpu::require_host_memory(os::checked_rgb_bytes(t_in, out_h, out_w), "relayvsr output frames");
     }
 
     const int k_frames = int(keyframes.size());
@@ -330,7 +331,7 @@ class RelayVsrPipeline final : public engine::Pipeline {
     emit_progress(fn, ctx, TELA_STAGE_SAMPLE_START, 0, 1, 0, arch_.depth, out_w, out_h, t_in, pm);
 
     const std::size_t z0_elems = std::size_t(k_frames) * h_lat * w_lat * arch_.out_channels;
-    os::require_host_ram(z0_elems * sizeof(__nv_bfloat16), "relayvsr keyframe latents");
+    gpu::require_host_memory(z0_elems * sizeof(__nv_bfloat16), "relayvsr keyframe latents");
     std::vector<__nv_bfloat16> z0_host(z0_elems);
     {
       const std::size_t kf_bytes = kf_host.size();
@@ -427,7 +428,7 @@ class RelayVsrPipeline final : public engine::Pipeline {
       io.sink->open(out_w, out_h, t_in, double(in_fps > 0.f ? in_fps : 24.f), {}, fps_num, fps_den);
     } else {
       const std::size_t total_out_bytes = os::checked_rgb_bytes(t_in, out_h, out_w);
-      os::require_host_ram(total_out_bytes, "relayvsr output frames");
+      gpu::require_host_memory(total_out_bytes, "relayvsr output frames");
       res.frames.resize(total_out_bytes);
     }
 

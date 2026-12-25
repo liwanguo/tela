@@ -9,7 +9,8 @@
 #include "core/safetensors.h"
 #include "engine/media.h"
 #include "engine/options.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
+#include "gpu/profile.h"
 #include "models/h3/av_latent.h"
 #include "models/h3/options.h"
 #include "models/h3/stages.h"
@@ -102,7 +103,7 @@ engine::DecodeSummary decode_latents(const engine::DecodeBuild& req) {
   if (out_kind == OutputKind::video)
     engine::require_media_tool("ffmpeg", "decode -o " + parse::utf8_from_path(req.output));
 
-  os::require_host_ram(total_input_latent_bytes, "h3 decode input latents");
+  gpu::require_host_memory(total_input_latent_bytes, "h3 decode input latents");
 
   std::vector<av_latent::Data> segments;
   segments.reserve(opened.size());
@@ -144,7 +145,7 @@ engine::DecodeSummary decode_latents(const engine::DecodeBuild& req) {
 
   const std::size_t stitched_bytes = (stitched.data.video.size() + stitched.data.audio.size()) * sizeof(float);
   const std::size_t rgb_bytes = os::checked_rgb_bytes(out_info.frames, out_info.height(), out_info.width());
-  os::require_host_ram(vram::sat_add(stitched_bytes, rgb_bytes), "h3 decode latent + RGB frames");
+  gpu::require_host_memory(vram::sat_add(stitched_bytes, rgb_bytes), "h3 decode latent + RGB frames");
 
   const fs::path explicit_models = opts.has_explicit_models ? opts.models : fs::path{};
   model::resolve_vae_paths(opts, parse::model_search_roots(explicit_models), out_info.t == 1, true, false);

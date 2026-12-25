@@ -15,7 +15,7 @@
 #include "kernels/linear/nvfp4_format.h"
 #include "models/common/hessian.h"
 #include "models/common/quantize.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/qwen3vl/kernels/ops.h"
 
 #include <cuda_fp16.h>

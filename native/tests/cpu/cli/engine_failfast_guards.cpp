@@ -4,7 +4,8 @@
 #include "core/safetensors.h"
 #include "engine/options.h"
 #include "engine/pipeline.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
+#include "gpu/profile.h"
 #include "models/h3/dit_sampler.h"
 #include "models/h3/layout.h"
 #include "models/h3/options.h"
@@ -438,7 +439,7 @@ void test_resident_codec_vram_guard() {
   const os::HostMemInfo host32{32 * GiB, 24 * GiB, 24 * GiB, 0};
   const std::size_t huge_4k_clip = os::checked_rgb_bytes(3898, 2160, 3840);
   for (const char* label : {"relayvsr materialized clip", "seedvr2 materialized clip", "h3 decoded video frames"}) {
-    const std::string err = check::error_of([&] { os::require_host_ram(huge_4k_clip, label, &host32); });
+    const std::string err = check::error_of([&] { gpu::verify_host_fit(huge_4k_clip, label, host32); });
     require(err.find(label) != std::string::npos && err.find("headroom") != std::string::npos &&
                 err.find("raise --ram-budget") == std::string::npos,
             std::string("physical host RAM shortfall fails fast without misleading --ram-budget advice for ") + label +
@@ -446,7 +447,7 @@ void test_resident_codec_vram_guard() {
   }
   {
     const os::ScopedRamBudget cap_guard(std::size_t(1) << 20, true);
-    const std::string cap_err = check::error_of([&] { os::require_host_ram(std::size_t(64) << 20, "budgeted clip"); });
+    const std::string cap_err = check::error_of([&] { gpu::require_host_memory(std::size_t(64) << 20, "budgeted clip"); });
     require(cap_err.find("budgeted clip") != std::string::npos && cap_err.find("--ram-budget") != std::string::npos,
             "ownership shortfall under --ram-budget advises raising --ram-budget: " + cap_err);
   }

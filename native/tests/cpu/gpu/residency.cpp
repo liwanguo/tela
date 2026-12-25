@@ -1,7 +1,7 @@
 #include "common/test_support.h"
 #include "core/os.h"
 #include "models/common/codec_retain.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -285,27 +285,34 @@ void test_clean_mmap_non_double_count_under_ram_budget() {
 
 void test_codec_retention_policy() {
   const os::HostBudget roomy = make_budget(128 * GiB, 90 * GiB, PlatformMode::linux_discrete);
-  require(vram::eval_codec_retention(0, roomy, 95 * GiB, false) == vram::CodecRetain::keep,
+  constexpr std::size_t k_codec_vram = 1 * GiB;
+  require(vram::eval_codec_retention(0, roomy, 95 * GiB, k_codec_vram, false) == vram::CodecRetain::keep,
           "ample VRAM + host RAM keeps resident text encoder even without --preload-codecs");
-  require(vram::eval_codec_retention(0, roomy, 24 * GiB, false) == vram::CodecRetain::keep,
+  require(vram::eval_codec_retention(0, roomy, 24 * GiB, k_codec_vram, false) == vram::CodecRetain::keep,
           "24 GiB VRAM + ample host RAM keeps resident text encoder without --preload-codecs");
-  require(vram::eval_codec_retention(0, roomy, 8 * GiB, true) == vram::CodecRetain::keep,
+  require(vram::eval_codec_retention(0, roomy, k_codec_vram, k_codec_vram, false) == vram::CodecRetain::keep,
+          "exact codec VRAM footprint keeps resident text encoder");
+  require(vram::eval_codec_retention(0, roomy, 8 * GiB, k_codec_vram, true) == vram::CodecRetain::keep,
           "explicit preload_requested keeps resident text encoder");
 
   const os::HostBudget tight_ram = make_budget(16 * GiB, 1 * GiB, PlatformMode::linux_discrete);
-  require(vram::eval_codec_retention(4 * GiB, tight_ram, 95 * GiB, false) == vram::CodecRetain::host_ram_insufficient,
+  require(vram::eval_codec_retention(4 * GiB, tight_ram, 95 * GiB, k_codec_vram, false) ==
+              vram::CodecRetain::host_ram_insufficient,
           "insufficient host RAM evicts text encoder");
 
-  require(vram::eval_codec_retention(0, roomy, 512 * MiB, false) == vram::CodecRetain::vram_tight,
-          "tight VRAM without preload evicts text encoder");
+  require(vram::eval_codec_retention(0, roomy, 512 * MiB, k_codec_vram, false) == vram::CodecRetain::vram_tight,
+          "tight VRAM below codec footprint without preload evicts text encoder");
+  require(vram::eval_codec_retention(0, roomy, 512 * MiB, 256 * MiB, false) == vram::CodecRetain::keep,
+          "small codec footprint fits in 512 MiB usable VRAM (no magic 1 GiB cliff)");
 
-  require(vram::eval_codec_retention(0, roomy, 95 * GiB, false, true) == vram::CodecRetain::oneshot,
+  require(vram::eval_codec_retention(0, roomy, 95 * GiB, k_codec_vram, false, true) == vram::CodecRetain::oneshot,
           "oneshot evicts resident text encoder even with ample VRAM and host RAM");
-  require(vram::eval_codec_retention(0, roomy, 95 * GiB, true, true) == vram::CodecRetain::oneshot,
+  require(vram::eval_codec_retention(0, roomy, 95 * GiB, k_codec_vram, true, true) == vram::CodecRetain::oneshot,
           "oneshot overrides preload_requested and does not retain codecs");
-  require(vram::eval_codec_retention(4 * GiB, tight_ram, 95 * GiB, false, true) == vram::CodecRetain::oneshot,
+  require(vram::eval_codec_retention(4 * GiB, tight_ram, 95 * GiB, k_codec_vram, false, true) ==
+              vram::CodecRetain::oneshot,
           "oneshot takes precedence over host_ram_insufficient");
-  require(vram::eval_codec_retention(0, roomy, 512 * MiB, false, true) == vram::CodecRetain::oneshot,
+  require(vram::eval_codec_retention(0, roomy, 512 * MiB, k_codec_vram, false, true) == vram::CodecRetain::oneshot,
           "oneshot takes precedence over vram_tight");
 }
 

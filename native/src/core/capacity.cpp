@@ -301,43 +301,18 @@ ScopedRamBudget::ScopedRamBudget(std::optional<std::size_t> next_bytes, bool app
 void ScopedRamBudget::commit() noexcept { pop_scope(token_, true); }
 ScopedRamBudget::~ScopedRamBudget() noexcept { pop_scope(token_, false); }
 
-void require_host_ram(std::size_t need_bytes, std::string_view label, const HostMemInfo* mem_override) {
-  if (!need_bytes) return;
-  HostCapacity cap{};
-  if (mem_override) cap.memory = *mem_override;
-  else { cuda::refresh_host_memory(); cap = host_capacity(); }
-  const HostMemInfo& mem = cap.memory;
-  if (!mem.total_bytes) return;
-  const std::size_t budget = cap.budget_cap_bytes, eff_avail = mem.effective_available_bytes();
-  const std::size_t reserve = host_reserve_bytes(budget > 0 ? std::min(mem.total_bytes, budget) : mem.total_bytes);
-  admission::Account acc{.free_bytes = eff_avail, .floor_bytes = reserve};
-  if (!mem_override) {
-    if (const auto lim = cuda::memory_ledger().inspect({admission::ResourceKind::ram, 0})) {
-      acc = lim->account; acc.free_bytes = eff_avail; acc.floor_bytes = std::max(acc.floor_bytes, reserve);
-    }
-    acc.observed_used_bytes = std::max(acc.observed_used_bytes, process_private_rss_bytes());
-    if (budget > 0) {
-      const std::size_t cap_eff = vram::sat_sub(budget, reserve);
-      acc.cap_bytes = acc.cap_bytes ? std::min(*acc.cap_bytes, cap_eff) : cap_eff;
-    }
-  }
-  const admission::Shortfall gap = acc.check(need_bytes, need_bytes);
-  if (!gap.max_bytes()) return;
-  constexpr double k_gib = double(std::size_t(1) << 30);
-  const std::size_t phys_head = vram::sat_sub(eff_avail, acc.floor_bytes);
-  const std::size_t used_own = vram::sat_add(std::max(acc.owned_bytes, acc.observed_used_bytes), acc.pending_owned_bytes);
-  const std::size_t head = acc.cap_bytes ? std::min(phys_head, vram::sat_sub(*acc.cap_bytes, used_own)) : phys_head;
-  std::string msg = std::format(
-      "{}: needs {:.2f} GiB host RAM, but only {:.2f} GiB headroom is available (available={:.2f} GiB{}, reserve={:.2f} GiB, total={:.2f} GiB{}); shorten the clip, lower resolution, {}use a streaming upscaler{}",
-      label.empty() ? std::string_view("host allocation") : label, double(need_bytes) / k_gib, double(head) / k_gib,
-      double(mem.available_bytes) / k_gib,
-      mem.commit_available_bytes < mem.available_bytes
-          ? std::format(", commit_available={:.2f} GiB, effective={:.2f} GiB", double(mem.commit_available_bytes) / k_gib, double(eff_avail) / k_gib)
-          : std::string{},
-      double(reserve) / k_gib, double(mem.total_bytes) / k_gib,
-      budget > 0 ? std::format(", --ram-budget={:.2f} GiB", double(budget) / k_gib) : std::string{},
-      gap.is_ownership() ? "" : "or ", gap.is_ownership() ? ", or raise --ram-budget" : "");
-  throw std::runtime_error(msg);
+}  // namespace tela::os
+
+namespace tela::vram {
+
+std::size_t usable_bytes(int device, std::size_t owned_bytes, std::size_t cap_bytes, std::size_t fixed_bytes) {
+  if (!os::has_cuda_driver()) throw std::runtime_error("vram::usable_bytes: no CUDA driver");
+  int dev = device;
+  if (dev < 0) CUDA_CHECK(cudaGetDevice(&dev));
+  const cuda::DeviceVramInfo info = cuda::device_vram_info(dev);
+  const std::size_t raw = sat_add(info.free_bytes, owned_bytes);
+  const std::size_t floor_bytes = startup_floor_bytes(cuda::is_wddm_device(dev), raw, info.total_bytes);
+  return cuda::available_vram_bytes(dev, floor_bytes, cap_bytes, owned_bytes, fixed_bytes);
 }
 
-}  // namespace tela::os
+}  // namespace tela::vram

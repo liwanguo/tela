@@ -10,7 +10,8 @@
 #include "kernels/linear/blas.h"
 #include "kernels/norm/norm.h"
 #include "models/common/tile.h"
-#include "models/common/vram.h"
+#include "core/capacity.h"
+#include "gpu/memory_plan.h"
 #include "models/ideogram4/kernels/ops.h"
 #include "nn/ctx.h"
 

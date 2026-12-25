@@ -319,7 +319,6 @@ class ScopedRamBudget {
   std::uint64_t token_ = 0;
 };
 std::size_t checked_rgb_bytes(int frames, int height, int width);
-void require_host_ram(std::size_t need_bytes, std::string_view label, const HostMemInfo* mem_override = nullptr);
 bool prefers_nvme_spill(std::size_t need_bytes) noexcept;
 bool prefers_parallel_direct() noexcept;
 

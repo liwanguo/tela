@@ -11,7 +11,7 @@
 #include "core/spill_file.h"
 #include "engine/media.h"
 #include "gpu/profile.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 
 #include <cuda_runtime.h>
 
@@ -202,7 +202,7 @@ struct StageTransfer {
 
   void materialize_frames() {
     if (!frames.empty() || spilled_frames.bytes == 0 || !spilled_frames.file) return;
-    os::require_host_ram(spilled_frames.bytes, "upscaler stage transfer materialize");
+    gpu::require_host_memory(spilled_frames.bytes, "upscaler stage transfer materialize");
     frames.resize(spilled_frames.bytes);
     spilled_frames.file->read_cached(spilled_frames.file_offset, frames.data(), spilled_frames.bytes);
     spilled_frames = {};

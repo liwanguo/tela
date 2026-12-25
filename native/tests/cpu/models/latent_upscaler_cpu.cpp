@@ -8,7 +8,7 @@
 #include "engine/pipeline.h"
 #include "tela/engine.h"
 #include "models/common/sampler.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/h3/config.h"
 #include "models/h3/dit.h"
 #include "models/h3/latent_upscaler.h"

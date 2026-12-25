@@ -12,7 +12,7 @@
 #include "kernels/conv/conv3d_bf16.h"
 #include "kernels/linear/blas.h"
 #include "kernels/norm/norm.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/h3/config.h"
 #include "models/h3/kernels/latent_upscaler_kernels.h"
 #include "models/h3/video_vae_config.h"

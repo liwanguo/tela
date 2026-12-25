@@ -10,7 +10,7 @@
 #include "core/perf.h"
 #include "models/common/blob_store.h"
 #include "models/common/codec_retain.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/qwen3vl/qwen3vl.h"
 #include "models/h3/audio_vae.h"
 #include "models/h3/cache.h"
@@ -347,7 +347,16 @@ struct Codecs::Impl {
       b.avail_bytes = vram::sat_add(b.avail_bytes, k_hyst);
     }
     const std::size_t usable_vram = preload ? 0 : vram::usable_bytes(device, 0, budget);
-    return {vram::eval_codec_retention(extra_ram, b, usable_vram, preload, false), extra_ram, b};
+    std::size_t codec_vram = 0;
+    if (!preload && !paths.text_encoder.empty()) {
+      text_encoder::Config te_cfg = text_encoder::Config::qwen3vl_32b();
+      {
+        std::lock_guard<std::mutex> lock(state_mu);
+        if (text) te_cfg = text_encoder::config(*text);
+      }
+      codec_vram = text_encoder::estimate_vram_bytes(paths.text_precision, 512, 0, 0, budget, false, te_cfg);
+    }
+    return {vram::eval_codec_retention(extra_ram, b, usable_vram, codec_vram, preload, false), extra_ram, b};
   }
 
   void commit_retention_status(const RetentionEval& ev, bool preload) const noexcept {

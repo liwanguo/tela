@@ -74,5 +74,6 @@ bool supported(linear::Format format, const Facts& facts);
 bool supported(linear::Path path, const Facts& facts);
 bool supported(linear::Format format, linear::Path path, const Facts& facts);
 bool supported(attn::Path path, const Facts& facts);
+void require_host_memory(std::size_t need_bytes, std::string_view label);
 
 }

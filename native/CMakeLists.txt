@@ -183,8 +183,20 @@ set(_tela_os_sources
   src/core/os/fs.cpp
 )
 
-add_library(tela_core STATIC
+add_library(tela_admission_host STATIC
   src/core/admission.cpp
+)
+tela_apply_warnings(tela_admission_host)
+target_include_directories(tela_admission_host PUBLIC src include)
+
+add_library(tela_memory_plan_host STATIC
+  src/gpu/memory_plan.cpp
+)
+tela_apply_warnings(tela_memory_plan_host)
+target_include_directories(tela_memory_plan_host PUBLIC src include)
+target_link_libraries(tela_memory_plan_host PUBLIC tela_admission_host)
+
+add_library(tela_core STATIC
   src/core/arena.cpp
   src/core/capacity.cpp
   src/core/check.cpp
@@ -203,7 +215,7 @@ add_library(tela_core STATIC
 tela_apply_warnings(tela_core)
 target_include_directories(tela_core PUBLIC src include)
 target_include_directories(tela_core SYSTEM PRIVATE third_party)
-target_link_libraries(tela_core PUBLIC CUDA::cudart)
+target_link_libraries(tela_core PUBLIC tela_admission_host CUDA::cudart)
 if(UNIX AND NOT APPLE)
   target_link_libraries(tela_core PRIVATE ${CMAKE_DL_LIBS})
 elseif(WIN32)
@@ -251,8 +263,11 @@ file(GLOB tela_spark_sources CONFIGURE_DEPENDS src/kernels/attn/spark/*.cu)
 list(FILTER tela_spark_sources EXCLUDE REGEX "reblock(_project)?\\.cu$")
 set_source_files_properties(${tela_spark_sources} PROPERTIES COMPILE_OPTIONS --use_fast_math)
 
-tela_library(tela_gpu src/gpu/*.cpp)
-target_link_libraries(tela_gpu PUBLIC tela_kernels)
+add_library(tela_gpu STATIC
+  src/gpu/profile.cpp
+)
+tela_apply_warnings(tela_gpu)
+target_link_libraries(tela_gpu PUBLIC tela_memory_plan_host tela_kernels)
 
 tela_library(tela_plan src/plan/*.cpp src/plan/*.cu)
 target_link_libraries(tela_plan PUBLIC tela_kernels)
@@ -268,13 +283,6 @@ add_library(tela_nn STATIC
 )
 target_link_libraries(tela_nn PUBLIC tela_kernels tela_lora)
 tela_apply_warnings(tela_nn)
-
-add_library(tela_vram STATIC
-  src/models/common/vram.cpp
-)
-target_include_directories(tela_vram PUBLIC src)
-target_link_libraries(tela_vram PUBLIC tela_core CUDA::cudart)
-tela_apply_warnings(tela_vram)
 
 add_library(tela_common STATIC
   src/models/common/blob_store.cpp
@@ -296,7 +304,7 @@ add_library(tela_common STATIC
   src/models/common/tile.cpp
   src/models/common/resample.cpp
 )
-target_link_libraries(tela_common PUBLIC tela_vram tela_nn tela_gpu tela_plan)
+target_link_libraries(tela_common PUBLIC tela_nn tela_gpu tela_plan)
 target_include_directories(tela_common SYSTEM PRIVATE third_party)
 target_compile_definitions(tela_common PRIVATE TELA_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
 tela_apply_warnings(tela_common)
@@ -743,7 +751,7 @@ if(TELA_TESTS)
   tela_add_test(cpu core_os tests/cpu/core/core_os.cpp tela_core)
   tela_add_test(cpu nvml_fault tests/cpu/core/nvml_fault.cpp tela_core)
   tela_add_test(cpu pinned_reserved_ledger tests/cpu/core/pinned_reserved_ledger.cpp tela_core)
-  tela_add_test(cpu wsl2_wddm_matrix tests/cpu/gpu/wsl2_wddm_matrix.cpp tela_gpu tela_vram)
+  tela_add_test(cpu wsl2_wddm_matrix tests/cpu/gpu/wsl2_wddm_matrix.cpp tela_gpu tela_memory_plan_host)
   tela_add_test(cpu host_budget_matrix tests/cpu/gpu/host_budget_matrix.cpp tela_core)
   add_test(NAME os_cgroup_mem_info COMMAND test_core_os --cgroup-only)
   if(TELA_SANITIZER OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
@@ -818,7 +826,7 @@ if(TELA_TESTS)
   tela_add_test(cpu vae_fit tests/cpu/models/vae_fit.cpp tela_h3_video_vae)
   tela_add_test(cpu vae_image tests/cpu/models/vae_image.cpp tela_h3_video_vae tela_cli_support)
   tela_add_test(cpu h3_preview_tae tests/cpu/models/h3_preview_tae.cpp tela_h3_video_vae tela_h3_pipeline tela_engine tela_cli_support)
-  tela_add_test(cpu vram_pick tests/cpu/gpu/vram_pick.cpp tela_vram)
+  tela_add_test(cpu vram_pick tests/cpu/gpu/vram_pick.cpp tela_memory_plan_host tela_core)
   tela_add_test(cpu spill_file_lifecycle_and_stale_sweep tests/cpu/core/spill_file.cpp tela_core)
   tela_add_test(cpu spill_borrow_complement tests/cpu/gpu/spill_borrow_complement.cpp tela_h3_dit)
   tela_add_test(cpu safetensors_prefix_filter tests/cpu/core/safetensors_prefix_filter.cpp tela_core)
@@ -831,7 +839,7 @@ if(TELA_TESTS)
   tela_add_test(cpu relayvsr_probe_and_validation tests/cpu/models/relayvsr_probe_and_validation.cpp tela_relayvsr)
   tela_add_test(cpu relayvsr_schedule_and_rope tests/cpu/models/relayvsr_schedule_and_rope.cpp tela_relayvsr)
   tela_add_test(cpu upscaler_cli_and_policy tests/cpu/cli/upscaler_cli_and_policy.cpp tela_cli_support)
-  tela_add_test(cpu residency tests/cpu/gpu/residency.cpp tela_vram)
+  tela_add_test(cpu residency tests/cpu/gpu/residency.cpp tela_memory_plan_host tela_core)
   tela_add_test(cpu release_matrix tests/cpu/engine/release_matrix.cpp tela_engine tela_ideogram4 tela_seedvr2 tela_relayvsr tela_qwen3vl)
   tela_add_test(cpu health_residency tests/cpu/serve/health_residency.cpp tela_cli_support)
   tela_add_test(cpu latent_upscaler_cpu tests/cpu/models/latent_upscaler_cpu.cpp tela_cli_support)
@@ -1006,7 +1014,7 @@ if(TELA_TESTS)
   tela_add_test(l0 vae_dec_attn tests/l0/vae_dec_attn.cpp tela_h3_video_vae)
   tela_add_test(l0 vae_dec_fp16 tests/l0/vae_dec_fp16.cpp tela_h3_video_vae)
   tela_add_test(l0 head_group_attn tests/l0/head_group_attn.cu tela_kernels tela_nn tela_lora tela_plan)
-  tela_add_test(l0 heap_fold_spill_under_cgroup tests/l0/heap_fold_spill_under_cgroup.cu tela_core tela_vram)
+  tela_add_test(l0 heap_fold_spill_under_cgroup tests/l0/heap_fold_spill_under_cgroup.cu tela_core tela_memory_plan_host)
   tela_add_test(l0 kernels_gqa_flash tests/l0/kernels_gqa_flash.cu tela_kernels)
   tela_add_test(l0 kernels_int8_rope tests/l0/kernels_int8_rope.cu tela_kernels)
   tela_add_test(l0 kernels_philox tests/l0/kernels_philox.cu tela_kernels)

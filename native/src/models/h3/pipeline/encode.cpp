@@ -5,7 +5,7 @@
 #include "core/os.h"
 #include "core/perf.h"
 #include "engine/media.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/h3/av_latent.h"
 #include "models/h3/codecopsd.h"
 #include "models/h3/controlnet.h"
@@ -673,14 +673,23 @@ engine::WindowPlan plan_h3_windows(const model::Options& opts, const model::Mode
                                    float cfg_scale, bool has_dwd) {
   std::size_t deferred_dit_bytes = 0;
   if (model.heap.used() == 0) {
-    const std::size_t ring_est =
-        model.profile.precision.weights == linear::Format::bf16
-            ? (std::size_t(1600) << 20)
-            : (model.profile.precision.weights == linear::Format::int8 ? (std::size_t(900) << 20)
-                                                                       : (std::size_t(512) << 20));
-    deferred_dit_bytes = (std::size_t(1800) << 20) + ring_est;
-    if (!opts.controlnet.path.empty())
-      deferred_dit_bytes += model::controlnet::estimate_bytes(opts.controlnet.path, model.profile.precision.weights);
+    constexpr std::size_t k_inner = std::size_t(model::heads) * model::head_dim;
+    constexpr std::size_t k_block_elems =
+        (4u * k_inner + 3u * std::size_t(model::ffn)) * std::size_t(model::hidden);
+    const linear::Format fmt = model.profile.precision.weights;
+    const std::size_t one_block =
+        fmt == linear::Format::bf16 ? (k_block_elems * 2u)
+        : (fmt == linear::Format::int8 ? k_block_elems : ((k_block_elems * 9u) / 16u));
+    constexpr std::size_t k_refiner_elems =
+        std::size_t(model::refiner_block_count) * (4u * std::size_t(model::hidden) + 3u * std::size_t(model::ffn)) *
+        std::size_t(model::hidden);
+    constexpr std::size_t k_cond_elems = std::size_t(model::hidden) * std::size_t(model::text_dim);
+    const std::size_t non_block = (k_refiner_elems + k_cond_elems) * sizeof(__nv_bfloat16);
+    deferred_dit_bytes = vram::sat_add(non_block, vram::sat_add(one_block, one_block));
+    if (!opts.controlnet.path.empty()) {
+      deferred_dit_bytes = vram::sat_add(
+          deferred_dit_bytes, model::controlnet::estimate_bytes(opts.controlnet.path, model.profile.precision.weights));
+    }
   }
   return engine::plan_windows(
       g.video_t, g.audio_t, g.total_ref_audio_t(), opts.window_frames, opts.window_overlap,

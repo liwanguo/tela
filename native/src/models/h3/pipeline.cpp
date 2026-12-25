@@ -16,7 +16,8 @@
 #include "lora/lora.h"
 #include "models/common/liteca.h"
 #include "models/common/sampler.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
+#include "gpu/profile.h"
 #include "models/h3/adaln_prune.h"
 #include "models/h3/controlnet.h"
 #include "models/h3/dit_graph.h"
@@ -715,7 +716,7 @@ class H3Pipeline final : public engine::Pipeline {
         models::h3::resolve_inputs(options_, model_, s);
         if (!options_.skips_decode() && !s.eff_pack.is_lock_video && s.geometry.frames > 0 && s.geometry.height > 0 &&
             s.geometry.width > 0) {
-          os::require_host_ram(os::checked_rgb_bytes(s.geometry.frames, s.geometry.height, s.geometry.width),
+          gpu::require_host_memory(os::checked_rgb_bytes(s.geometry.frames, s.geometry.height, s.geometry.width),
                                "h3 decoded video frames");
         }
         engine::Codecs& codecs = ensure_codecs(stream);
@@ -1249,7 +1250,7 @@ class H3Pipeline final : public engine::Pipeline {
       const int dec_frames = (s.request.video_t == 1 && !options_.image_vae.empty())
                                  ? 1
                                  : vae::Decoder::output_frames(s.request.video_t);
-      os::require_host_ram(os::checked_rgb_bytes(dec_frames, s.request.video_h * 16, s.request.video_w * 16),
+      gpu::require_host_memory(os::checked_rgb_bytes(dec_frames, s.request.video_h * 16, s.request.video_w * 16),
                            "h3 decoded video frames");
     }
     const auto mark = Clock::now();

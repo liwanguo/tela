@@ -1,7 +1,7 @@
 #include "models/h3/video_vae_config.h"
 #include "models/h3/kernels/video_vae_kernels.h"
 #include "models/h3/video_vae.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 
 #include "core/arena.h"
 #include "core/bump.h"

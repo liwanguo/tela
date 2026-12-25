@@ -2,7 +2,9 @@
 
 #ifndef __CPROVER__
 #include "core/math.h"
+#include <algorithm>
 #include <concepts>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #endif
@@ -66,6 +68,30 @@ constexpr bool fits(std::size_t budget, std::size_t weights, std::size_t experts
   return weights <= budget && experts <= budget - weights && runtime <= budget - weights - experts &&
          shared_host <= budget - weights - experts - runtime;
 }
+
+#ifndef __CPROVER__
+inline constexpr std::size_t k_min_safety_bytes = std::size_t(128) << 20;
+inline constexpr std::size_t k_max_safety_bytes = std::size_t(512) << 20;
+
+constexpr std::size_t safety_bytes(std::size_t raw) noexcept {
+  return std::clamp(raw / 16, k_min_safety_bytes, k_max_safety_bytes);
+}
+constexpr std::size_t wddm_steady_floor_bytes(std::size_t total_vram_bytes) noexcept {
+  if (total_vram_bytes < (std::size_t(6) << 30)) return std::size_t(448) << 20;
+  if (total_vram_bytes < (std::size_t(10) << 30)) return std::size_t(640) << 20;
+  return total_vram_bytes < (std::size_t(15) << 30) ? (std::size_t(960) << 20) : (std::size_t(1280) << 20);
+}
+constexpr std::size_t steady_floor_bytes(bool is_wddm, std::size_t total_vram_bytes,
+                                         std::optional<std::size_t> explicit_reserve_bytes = std::nullopt) noexcept {
+  return explicit_reserve_bytes.value_or(is_wddm ? wddm_steady_floor_bytes(total_vram_bytes) : k_min_safety_bytes);
+}
+constexpr std::size_t startup_floor_bytes(bool is_wddm, std::size_t usable_free_bytes, std::size_t total_vram_bytes,
+                                          std::optional<std::size_t> explicit_reserve_bytes = std::nullopt) noexcept {
+  if (explicit_reserve_bytes) return *explicit_reserve_bytes;
+  return std::max(safety_bytes(usable_free_bytes), steady_floor_bytes(is_wddm, total_vram_bytes));
+}
+constexpr std::size_t budget_from_raw(std::size_t raw) noexcept { return sat_sub(raw, safety_bytes(raw)); }
+#endif
 
 }  // namespace vram
 }  // namespace tela

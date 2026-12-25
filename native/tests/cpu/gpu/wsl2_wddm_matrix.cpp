@@ -1,7 +1,7 @@
 #include "common/test_support.h"
 #include "core/os.h"
 #include "gpu/profile.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 
 #include <array>
 #include <barrier>

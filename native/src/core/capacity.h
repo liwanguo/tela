@@ -41,3 +41,9 @@ admission::Ledger::Grant reserve_host_pin(std::size_t span_bytes, std::size_t he
 admission::Ledger::Grant reserve_disk(const std::filesystem::path& dir, std::size_t bytes);
 
 }  // namespace tela::cuda
+
+namespace tela::vram {
+
+std::size_t usable_bytes(int device, std::size_t owned_bytes, std::size_t cap_bytes, std::size_t fixed_bytes = 0);
+
+}  // namespace tela::vram

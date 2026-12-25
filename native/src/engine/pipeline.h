@@ -5,7 +5,7 @@
 #include "core/parse.h"
 #include "core/safetensors.h"
 #include "gpu/profile.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "tela/engine.h"
 
 #include <cuda_runtime.h>

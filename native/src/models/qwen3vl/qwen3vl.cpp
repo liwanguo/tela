@@ -18,7 +18,7 @@
 #include "kernels/norm/norm.h"
 #include "models/common/plato_key.h"
 #include "models/common/tokenizer.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/qwen3vl/kernels/ops.h"
 #include "models/qwen3vl/tokens.h"
 #include "nn/ctx.h"

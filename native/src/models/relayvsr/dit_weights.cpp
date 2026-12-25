@@ -8,7 +8,8 @@
 #include "core/perf.h"
 #include "core/pinned_uploader.h"
 #include "models/common/quantize.h"
-#include "models/common/vram.h"
+#include "core/capacity.h"
+#include "gpu/memory_plan.h"
 #include "models/relayvsr/schedule.h"
 
 #include <algorithm>

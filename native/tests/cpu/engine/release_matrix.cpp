@@ -3,7 +3,7 @@
 #include "gpu/profile.h"
 #include "models/common/blob_store.h"
 #include "models/common/codec_retain.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/h3/cache.h"
 #include "models/h3/config.h"
 #include "models/h3/pack.h"
@@ -446,15 +446,16 @@ void test_invariant3_stage_handoff_and_host_spill(CheckLog& log) {
 
   const os::HostBudget roomy_h{64 * k_gib, 54 * k_gib, 48 * k_gib, true};
   const os::HostBudget tight_h{16 * k_gib, 10 * k_gib, 8 * k_gib, true};
-  log.check(vram::eval_codec_retention(8 * k_gib, roomy_h, 24 * k_gib, false, true) == vram::CodecRetain::oneshot,
+  constexpr std::size_t k_codec_vram = 1 * k_gib;
+  log.check(vram::eval_codec_retention(8 * k_gib, roomy_h, 24 * k_gib, k_codec_vram, false, true) == vram::CodecRetain::oneshot,
             "inv3_codec_retain", "oneshot must always evict regardless of ample RAM/VRAM");
-  log.check(vram::eval_codec_retention(26 * k_gib, tight_h, 24 * k_gib, true, false) == vram::CodecRetain::host_ram_insufficient,
+  log.check(vram::eval_codec_retention(26 * k_gib, tight_h, 24 * k_gib, k_codec_vram, true, false) == vram::CodecRetain::host_ram_insufficient,
             "inv3_codec_retain", "26 GiB aux on 16 GiB host must return host_ram_insufficient");
-  log.check(vram::eval_codec_retention(4 * k_gib, roomy_h, 512 * k_mib, false, false) == vram::CodecRetain::vram_tight,
-            "inv3_codec_retain", "512 MiB usable VRAM without preload must return vram_tight");
-  log.check(vram::eval_codec_retention(4 * k_gib, roomy_h, 512 * k_mib, true, false) == vram::CodecRetain::keep,
+  log.check(vram::eval_codec_retention(4 * k_gib, roomy_h, 512 * k_mib, k_codec_vram, false, false) == vram::CodecRetain::vram_tight,
+            "inv3_codec_retain", "512 MiB usable VRAM < 1 GiB codec footprint without preload must return vram_tight");
+  log.check(vram::eval_codec_retention(4 * k_gib, roomy_h, 512 * k_mib, k_codec_vram, true, false) == vram::CodecRetain::keep,
             "inv3_codec_retain", "explicit preload with ample host RAM overrides vram_tight");
-  log.check(vram::eval_codec_retention(8 * k_gib, roomy_h, 24 * k_gib, false, false) == vram::CodecRetain::keep,
+  log.check(vram::eval_codec_retention(8 * k_gib, roomy_h, 24 * k_gib, k_codec_vram, false, false) == vram::CodecRetain::keep,
             "inv3_codec_retain", "64 GiB RAM + 24 GiB VRAM keeps codec resident");
 }
 

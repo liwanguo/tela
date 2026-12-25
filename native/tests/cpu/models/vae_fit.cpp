@@ -1,5 +1,5 @@
 #include "common/test_support.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/h3/video_vae.h"
 
 #include <cstddef>

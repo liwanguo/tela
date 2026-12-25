@@ -13,7 +13,7 @@
 #include "models/common/codec_retain.h"
 #include "models/common/sampler.h"
 #include "models/common/tokenizer.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/ideogram4/config.h"
 #include "models/ideogram4/dit.h"
 #include "models/ideogram4/kernels/ops.h"
@@ -517,7 +517,8 @@ class Ideogram4Pipeline final : public engine::Pipeline {
           hb.avail_bytes = vram::sat_add(hb.avail_bytes, k_hyst);
         }
         const std::size_t usable_vram = stage_usable_bytes(Stage::text);
-        const vram::CodecRetain retain = vram::eval_codec_retention(extra_ram, hb, usable_vram, preload_aux_, false);
+        const vram::CodecRetain retain =
+            vram::eval_codec_retention(extra_ram, hb, usable_vram, text_need, preload_aux_, false);
         switch (retain) {
           case vram::CodecRetain::keep:
             degraded_reason_ = "";

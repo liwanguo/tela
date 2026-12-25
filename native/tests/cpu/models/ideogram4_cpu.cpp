@@ -5,7 +5,7 @@
 #include "engine/options.h"
 #include "engine/pipeline.h"
 #include "models/common/quantize.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/ideogram4/config.h"
 #include "models/ideogram4/dit.h"
 #include "models/ideogram4/lora_policy.h"

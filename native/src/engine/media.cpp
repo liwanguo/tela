@@ -3,6 +3,7 @@
 
 #include "core/os.h"
 #include "core/parse.h"
+#include "gpu/profile.h"
 #include "engine/inpaint.h"
 #include "models/common/fit.h"
 
@@ -174,7 +175,7 @@ bool resample_clip_frames(std::vector<std::uint8_t>& source, int source_frames, 
     return true;
   }
   const std::size_t resampled_bytes = picked.size() * frame_bytes;
-  os::require_host_ram(resampled_bytes, "read_clip resampled frames");
+  gpu::require_host_memory(resampled_bytes, "read_clip resampled frames");
   std::vector<std::uint8_t> alias_tmp;
   std::vector<std::uint8_t>& dst = (&out == &source) ? alias_tmp : out;
   dst.clear();
@@ -204,7 +205,7 @@ std::vector<std::uint8_t> read_rgb(const fs::path& file, int width, int height, 
   std::vector<std::uint8_t> rgb;
   if (expected_frames > 0 && expected_frames <= std::numeric_limits<int>::max()) {
     const std::size_t est_bytes = os::checked_rgb_bytes(static_cast<int>(expected_frames), height, width);
-    os::require_host_ram(est_bytes, "read_clip(" + parse::utf8_from_path(file.filename()) + ")");
+    gpu::require_host_memory(est_bytes, "read_clip(" + parse::utf8_from_path(file.filename()) + ")");
     rgb.reserve(est_bytes);
   }
   std::vector<std::uint8_t> frame(frame_bytes);
@@ -214,7 +215,7 @@ std::vector<std::uint8_t> read_rgb(const fs::path& file, int width, int height, 
     const std::size_t next_size = rgb.size() + frame_bytes;
     if (next_size > checked_limit) {
       const std::size_t target_cap = std::max(next_size, rgb.capacity() + std::max(frame_bytes, rgb.capacity() / 2));
-      os::require_host_ram(target_cap, "read_clip(" + parse::utf8_from_path(file.filename()) + ")");
+      gpu::require_host_memory(target_cap, "read_clip(" + parse::utf8_from_path(file.filename()) + ")");
       checked_limit = target_cap;
     }
     rgb.insert(rgb.end(), frame.begin(), frame.end());
@@ -336,7 +337,7 @@ Clip read_clip(const fs::path& video, int max_frames, double target_fps) {
   std::int64_t expected_src = info.nb_frames;
   if (src_limit > 0) expected_src = expected_src > 0 ? std::min<std::int64_t>(expected_src, src_limit) : src_limit;
   if (expected_src > 0 && expected_src <= std::numeric_limits<int>::max()) {
-    os::require_host_ram(os::checked_rgb_bytes(static_cast<int>(expected_src), info.height, info.width),
+    gpu::require_host_memory(os::checked_rgb_bytes(static_cast<int>(expected_src), info.height, info.width),
                          "read_clip(" + parse::utf8_from_path(video.filename()) + ")");
   }
 

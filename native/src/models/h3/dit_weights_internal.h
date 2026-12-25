@@ -6,7 +6,7 @@
 #include "kernels/linear/calibrate_int4.h"
 #include "models/common/hessian.h"
 #include "models/common/quantize.h"
-#include "models/common/vram.h"
+#include "gpu/memory_plan.h"
 #include "models/h3/adaln_prune.h"
 #include "models/h3/dit.h"
 

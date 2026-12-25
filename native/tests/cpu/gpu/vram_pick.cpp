@@ -1,5 +1,6 @@
 #include "common/test_support.h"
-#include "models/common/vram.h"
+#include "core/capacity.h"
+#include "gpu/memory_plan.h"
 
 #include <array>
 #include <cstddef>
