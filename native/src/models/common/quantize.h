@@ -92,6 +92,11 @@ bool has_comfy_quant(const Safetensors& st, std::string_view prefix);
 std::optional<ComfyQuantSpec> read_comfy_quant_spec(const Safetensors& st, std::string_view prefix);
 int read_int8_convrot_groupsize(const Safetensors& st, std::string_view prefix, int cols);
 void verify_convrot_256(const Safetensors& st, std::string_view prefix, int cols);
+// ComfyUI asym_w4a8_int8 (packed nibble + codebook + relative scale) transparently unpacked
+// on the fly into tela's native int8_tensorwise + ConvRot-256 layout, one linear layer at a time.
+bool is_asym_w4a8_int8_layer(const Safetensors& st, std::string_view prefix);
+void unpack_asym_w4a8_int8_layer(const Safetensors& st, std::string_view prefix, int rows, int cols,
+                                 std::vector<std::int8_t>& out_codes, std::vector<float>& out_scale);
 void convrot_inplace(float* x, int cols, int group_size);
 void convrot_256_inplace(float* x, int cols);
 const TensorView& check_int8_row_scales(const Safetensors& st, std::string_view prefix, int rows);

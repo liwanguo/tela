@@ -40,6 +40,15 @@ void upload_linear_stored(const Load& l, const lora::Linear& linear, Format stor
   const std::string rel = strip_diffusion_prefix(linear.key);
   const ResolvedTensor res = resolve_tensor(l, rel + ".weight");
   const TensorView& codes = res.file->at(res.name);
+  const std::string stem = res.name.substr(0, res.name.size() - std::string_view(".weight").size());
+  if (quant::is_asym_w4a8_int8_layer(*res.file, stem)) {
+    std::vector<std::int8_t> unpacked;
+    std::vector<float> scales;
+    quant::unpack_asym_w4a8_int8_layer(*res.file, stem, linear.rows, linear.cols, unpacked, scales);
+    upload(l, dst.codes, unpacked.data(), unpacked.size());
+    if (dst.scale) upload(l, dst.scale, scales.data(), scales.size() * sizeof(float));
+    return;
+  }
   auto upload_raw = [&](void* to, const TensorView& view) {
     if (!res.swap_row_halves) {
       upload(l, to, res.file->slice(view));
@@ -52,7 +61,6 @@ void upload_linear_stored(const Load& l, const lora::Linear& linear, Format stor
     swap_row_halves(swapped.data(), linear.rows, view.bytes / std::size_t(linear.rows));
     upload(l, to, swapped.data(), swapped.size());
   };
-  const std::string stem = res.name.substr(0, res.name.size() - std::string_view(".weight").size());
   const TensorView* sc_view = dst.scale ? &res.file->at(stem + ".weight_scale") : nullptr;
   const bool direct_row_f32_scale =
       sc_view && sc_view->dtype == Dtype::f32 && sc_view->bytes == std::size_t(linear.rows) * sizeof(float);
@@ -87,7 +95,9 @@ void upload_linear_stored(const Load& l, const lora::Linear& linear, Format stor
 linear::Weight load_linear(const Load& l, const lora::Linear& linear, Format target) {
   const Format stored = check_linear(l, linear);
   const bool is_patched = lora::factor_bytes(l.stack, lora::Apply::fold, linear.key) > 0;
-  const bool is_copy = !is_patched && stored == target;
+  const bool packed_w4a8 = quant::is_asym_w4a8_int8_layer(
+      l.file, std::string(l.root) + strip_diffusion_prefix(linear.key));
+  const bool is_copy = !is_patched && !packed_w4a8 && stored == target;
   if (l.block_host_direct && l.block_borrow && is_copy && (target == Format::bf16 || target == Format::int8) &&
       l.checkpoint_owner) {
     const ResolvedTensor res = resolve_tensor(l, strip_diffusion_prefix(linear.key) + ".weight", false);
@@ -364,7 +374,10 @@ Format check_linear(const Load& l, const lora::Linear& linear) {
     ::tela::expect_float(*res.file, res.name, shape);
     return Format::bf16;
   }
-  ::tela::expect_tensor(*res.file, res.name, Dtype::i8, shape);
+  const bool packed_w4a8 = quant::is_asym_w4a8_int8_layer(*res.file, stem);
+  const std::int64_t stored_cols = packed_w4a8 ? linear.cols / 2 : linear.cols;
+  ::tela::expect_tensor(*res.file, res.name, Dtype::i8, {linear.rows, stored_cols});
+  if (packed_w4a8) return Format::int8;
   quant::check_int8_row_scales(*res.file, stem, linear.rows);
   quant::verify_convrot_256(*res.file, stem, linear.cols);
   return Format::int8;

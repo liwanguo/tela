@@ -457,6 +457,71 @@ void verify_convrot_256(const Safetensors& st, std::string_view prefix, int cols
                              ".comfy_quant requires convrot_groupsize=256");
 }
 
+bool is_asym_w4a8_int8_layer(const Safetensors& st, std::string_view prefix) {
+  const std::string p(prefix);
+  if (!st.has(p + ".weight_s_rel") || !st.has(p + ".weight_s_channel") || !st.has(p + ".weight_codebook"))
+    return false;
+  const auto spec = read_comfy_quant_spec(st, prefix);
+  return spec && spec->format == "asym_w4a8_int8";
+}
+
+void unpack_asym_w4a8_int8_layer(const Safetensors& st, std::string_view prefix, int rows, int cols,
+                                 std::vector<std::int8_t>& out_codes, std::vector<float>& out_scale) {
+  const std::string p(prefix);
+  if (rows <= 0 || cols <= 0 || (cols % 2) != 0)
+    throw std::runtime_error(st.path().string() + ": " + p + ": invalid w4a8 matrix shape");
+  const TensorView& q = st.at(p + ".weight");
+  const TensorView& s_rel_v = st.at(p + ".weight_s_rel");
+  const TensorView& s_ch_v = st.at(p + ".weight_s_channel");
+  const TensorView& cb_v = st.at(p + ".weight_codebook");
+  if (q.dtype != Dtype::i8 || q.shape.size() != 2 || q.shape[0] != rows || q.shape[1] * 2 != cols)
+    throw std::runtime_error(st.path().string() + ": " + p +
+                             ".weight: expected I8 [rows, cols/2] for asym_w4a8_int8");
+  if (s_ch_v.shape.size() != 1 || s_ch_v.shape[0] != rows)
+    throw std::runtime_error(st.path().string() + ": " + p + ".weight_s_channel: expected [rows]");
+  if (cb_v.shape.size() != 1 || cb_v.shape[0] != 16)
+    throw std::runtime_error(st.path().string() + ": " + p + ".weight_codebook: expected [16]");
+  if (s_rel_v.shape.size() != 2 || s_rel_v.shape[0] != rows || s_rel_v.shape[1] <= 0 ||
+      (cols % s_rel_v.shape[1]) != 0)
+    throw std::runtime_error(st.path().string() + ": " + p + ".weight_s_rel: incompatible group layout");
+
+  const int groups = static_cast<int>(s_rel_v.shape[1]);
+  const int gs = cols / groups;
+  const std::size_t n = static_cast<std::size_t>(rows);
+  const std::size_t k = static_cast<std::size_t>(cols);
+  std::vector<float> s_rel(n * static_cast<std::size_t>(groups));
+  std::vector<float> s_ch(n);
+  std::vector<float> cb(16);
+  read_into(st, p + ".weight_s_rel", s_rel.data(), s_rel.size());
+  read_into(st, p + ".weight_s_channel", s_ch.data(), s_ch.size());
+  read_into(st, p + ".weight_codebook", cb.data(), cb.size());
+
+  out_codes.resize(n * k);
+  out_scale.resize(n);
+  std::vector<float> row(k);
+  const auto* qb = reinterpret_cast<const std::uint8_t*>(q.data);
+  for (int r = 0; r < rows; ++r) {
+    const std::uint8_t* qrow = qb + static_cast<std::size_t>(r) * (k / 2);
+    const float* relrow = s_rel.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(groups);
+    const float ch = s_ch[static_cast<std::size_t>(r)];
+    float amax = 0.0f;
+    for (int c = 0; c < cols; ++c) {
+      const std::uint8_t byte = qrow[static_cast<std::size_t>(c / 2)];
+      const int nibble = (c & 1) ? ((byte >> 4) & 0xF) : (byte & 0xF);
+      const float w = cb[static_cast<std::size_t>(nibble)] * relrow[c / gs] * ch;
+      row[static_cast<std::size_t>(c)] = w;
+      amax = std::max(amax, std::fabs(w));
+    }
+    const float scale = std::max(amax, 1e-8f) / 127.0f;
+    out_scale[static_cast<std::size_t>(r)] = scale;
+    const float inv = 1.0f / scale;
+    for (int c = 0; c < cols; ++c) {
+      const float v = std::clamp(std::nearbyint(row[static_cast<std::size_t>(c)] * inv), -127.0, 127.0);
+      out_codes[static_cast<std::size_t>(r) * k + static_cast<std::size_t>(c)] = static_cast<std::int8_t>(v);
+    }
+  }
+}
+
 void convrot_inplace(float* x, int cols, int group_size) {
   if (!x || !is_power_of_four(group_size) || cols <= 0 || (cols % group_size) != 0)
     throw std::invalid_argument(
