@@ -97,9 +97,9 @@ linear::Weight load_linear(const Load& l, const lora::Linear& linear, Format tar
   const bool is_patched = lora::factor_bytes(l.stack, lora::Apply::fold, linear.key) > 0;
   const bool packed_w4a8 = quant::is_asym_w4a8_int8_layer(
       l.file, std::string(l.root) + strip_diffusion_prefix(linear.key));
-  const bool is_copy = !is_patched && !packed_w4a8 && stored == target;
-  if (l.block_host_direct && l.block_borrow && is_copy && (target == Format::bf16 || target == Format::int8) &&
-      l.checkpoint_owner) {
+  const bool is_copy = !is_patched && stored == target;
+  if (l.block_host_direct && l.block_borrow && is_copy && !packed_w4a8 &&
+      (target == Format::bf16 || target == Format::int8) && l.checkpoint_owner) {
     const ResolvedTensor res = resolve_tensor(l, strip_diffusion_prefix(linear.key) + ".weight", false);
     const TensorView& codes = res.file->at(res.name);
     if (res.file == l.checkpoint_owner.get() && !res.swap_row_halves) {
