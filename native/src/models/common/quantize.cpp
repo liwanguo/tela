@@ -516,7 +516,7 @@ void unpack_asym_w4a8_int8_layer(const Safetensors& st, std::string_view prefix,
     out_scale[static_cast<std::size_t>(r)] = scale;
     const float inv = 1.0f / scale;
     for (int c = 0; c < cols; ++c) {
-      const float v = std::clamp(std::nearbyint(row[static_cast<std::size_t>(c)] * inv), -127.0, 127.0);
+      const float v = std::clamp(static_cast<float>(std::nearbyint(row[static_cast<std::size_t>(c)] * inv)), -127.0f, 127.0f);
       out_codes[static_cast<std::size_t>(r) * k + static_cast<std::size_t>(c)] = static_cast<std::int8_t>(v);
     }
   }
