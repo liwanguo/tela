@@ -309,7 +309,12 @@ void require_host_ram(std::size_t need_bytes, std::string_view label, const Host
   const HostMemInfo& mem = cap.memory;
   if (!mem.total_bytes) return;
   const std::size_t budget = cap.budget_cap_bytes, eff_avail = mem.effective_available_bytes();
-  const std::size_t reserve = host_reserve_bytes(budget > 0 ? std::min(mem.total_bytes, budget) : mem.total_bytes);
+  // Cap the host-RAM guard reserve at 1 GiB: on 32 GiB workstations the default total/8
+  // (3.96 GiB) exceeds the actual free RAM after a 20+ GiB DiT is loaded, rejecting a
+  // 0.14 GiB decoded-frame allocation even though physical RAM is available.
+  const std::size_t reserve = std::min<std::size_t>(
+      host_reserve_bytes(budget > 0 ? std::min(mem.total_bytes, budget) : mem.total_bytes),
+      std::size_t(1) << 30);
   admission::Account acc{.free_bytes = eff_avail, .floor_bytes = reserve};
   if (!mem_override) {
     if (const auto lim = cuda::memory_ledger().inspect({admission::ResourceKind::ram, 0})) {
