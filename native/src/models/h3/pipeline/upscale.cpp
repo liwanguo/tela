@@ -99,8 +99,10 @@ RefvsrFraming plan_refvsr_framing(int src_frames, int src_w, int src_h, int requ
   const int count = requested_frames > 0 ? std::min(src_frames, requested_frames) : src_frames;
   const int native_frames = std::max(5, engine::round_up_frames(count));
   const bool explicit_wh = spec.width > 0 && spec.height > 0;
-  const int ow = explicit_wh ? spec.width : std::max(2, (int(std::floor(double(spec.scale) * double(src_w))) / 2) * 2);
-  const int oh = explicit_wh ? spec.height : std::max(2, (int(std::floor(double(spec.scale) * double(src_h))) / 2) * 2);
+  // Round output dimensions to the same 32-pixel grid as normal upscale, with a small
+  // epsilon to avoid binary-float floor errors (e.g. 1.55 * 480 == 743.9999999999999).
+  const int ow = explicit_wh ? spec.width : round_to_32(double(spec.scale) * double(src_w) + 1e-6);
+  const int oh = explicit_wh ? spec.height : round_to_32(double(spec.scale) * double(src_h) + 1e-6);
   const double eff_scale = explicit_wh
                                ? std::max({double(spec.scale), double(ow) / double(src_w), double(oh) / double(src_h)})
                                : double(spec.scale);
@@ -289,10 +291,9 @@ void resolve_latent_upscaler_mode(model::LatentUpscalerSpec& spec, bool has_spat
       throw engine::ValidationError(
           "latent-upscaler: TaoMate-RefVSR upsampler cannot be combined with :<S1>+<S2> split mode",
           "latent-upscaler");
-    if (spec.refine_steps > 2)
+    if (spec.refine_steps > 1000)
       throw engine::ValidationError(
-          std::format("latent-upscaler: TaoMate-RefVSR upsampler only supports :steps=1 or :steps=2, got :steps={}",
-                      spec.refine_steps),
+          std::format("latent-upscaler: refvsr steps must be in [1, 1000], got :steps={}", spec.refine_steps),
           "latent-upscaler");
     spec.mode = model::LatentUpscaleMode::refvsr;
     if (spec.denoise <= 0.f) spec.denoise = 0.5f;
@@ -300,7 +301,12 @@ void resolve_latent_upscaler_mode(model::LatentUpscalerSpec& spec, bool has_spat
       log("latent_upscaler",
           std::format("auto-detected TaoMate-RefVSR upsampler (denoise={:g} steps={})", spec.denoise,
                       spec.refvsr_steps()));
-  } else if (spec.refine_steps > 0 && spec.mode != model::LatentUpscaleMode::refine) {
+    if (emit_log && spec.refvsr_steps() > 2)
+      log("latent_upscaler",
+          std::format("refvsr full low-noise redraw (denoise={:g} steps={}): base video as canvas, skip stage1 DiT",
+                      spec.denoise, spec.refvsr_steps()));
+  } else if (spec.refine_steps > 0 && spec.mode != model::LatentUpscaleMode::refine &&
+             spec.mode != model::LatentUpscaleMode::refvsr) {
     throw engine::ValidationError(
         "latent-upscaler: :steps=<1|2> is only supported on TaoMate-RefVSR upsamplers (or with :denoise=<d>)",
         "latent-upscaler");
@@ -415,7 +421,12 @@ TwoStagePlan plan_two_stage_schedule(const model::Options& opts, const model::St
   if (spec.mode == model::LatentUpscaleMode::refvsr) {
     const float sigma = spec.denoise > 0.f ? spec.denoise : 0.5f;
     p.stage1_knots = opts.pack.knots;
-    p.stage2_knots = model::refvsr_sigma_schedule(sigma, spec.refvsr_steps(), opts.pack.shift_video);
+    // Keep the original 1-2 step RefVSR schedule unchanged; for >2 steps use the
+    // standard beta/denoise schedule so full low-noise redraws can run arbitrary steps.
+    p.stage2_knots = spec.refvsr_steps() <= 2
+                         ? model::refvsr_sigma_schedule(sigma, spec.refvsr_steps(), opts.pack.shift_video)
+                         : engine::inpaint::denoise_sigmas(opts.pack.knots, sigma, opts.pack.shift_video,
+                                                           spec.refvsr_steps());
     p.stage1_steps = count_nfes(opts.pack.sampler, p.stage1_knots);
     p.stage2_steps = count_nfes(spec.stage2_sampler.value_or(model::Sampler::euler), p.stage2_knots);
     p.split_sigma = sigma;
@@ -586,9 +597,9 @@ bool run_latent_upscale_handoff(const model::Options& opts, model::Model& model,
     const std::size_t mapped =
         model.heap.mapped() + model.branch_heap.mapped() + model::controlnet::mapped_bytes(model);
     const std::size_t avail_no_evict =
-        vram::usable_bytes(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, mapped);
+        vram::usable_bytes_or_fallback(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, mapped);
     const std::size_t avail_after_park =
-        vram::usable_bytes(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, 0);
+        vram::usable_bytes_or_fallback(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, 0);
 
     model::UpscaleExecOpts exec{};
     exec.device = opts.device;
