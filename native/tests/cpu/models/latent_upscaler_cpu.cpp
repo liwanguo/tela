@@ -705,12 +705,11 @@ void test_vram_planner_and_c_api_null_guards() {
   cfg.stream_weight_bytes = std::size_t(48) << 20;
 
   constexpr std::size_t k_gib = std::size_t(1) << 30;
+  const std::size_t cap_13_5 = std::size_t(13.5 * double(k_gib));
+  const std::size_t floor_13_5 = vram::startup_floor_bytes(false, 28 * k_gib, 32 * k_gib);
   const std::size_t avail_no_evict_13_5 =
-      vram::usable_from_free(std::size_t(16) * k_gib, std::size_t(16) * k_gib, true, 12 * k_gib,
-                             std::size_t(13.5 * double(k_gib)), 12 * k_gib);
-  const std::size_t avail_after_park_13_5 =
-      vram::usable_from_free(std::size_t(16) * k_gib, std::size_t(16) * k_gib, true, 12 * k_gib,
-                             std::size_t(13.5 * double(k_gib)), 0);
+      vram::usable_with_floor(28 * k_gib, floor_13_5, cap_13_5, 12 * k_gib, floor_13_5);
+  const std::size_t avail_after_park_13_5 = vram::usable_with_floor(28 * k_gib, floor_13_5, cap_13_5, 0, floor_13_5);
   const auto plan_13_5 = model::plan_upscaler_memory(cfg, 37, 45, 80, 90, 160, avail_no_evict_13_5, avail_after_park_13_5);
   require(plan_13_5.tier == model::UpscalerMemPlan::Tier::stream_after_park && plan_13_5.needs_park,
           "13.5 GiB cap + 12 GiB mapped picks Tier 3");
@@ -723,7 +722,9 @@ void test_vram_planner_and_c_api_null_guards() {
   require(zero_opts.avail_no_evict_bytes.has_value() && *zero_opts.avail_no_evict_bytes == 0,
           "UpscaleExecOpts preserves explicit 0 availability");
 
-  const std::size_t avail_3gb = vram::usable_from_free(3 * k_gib, 3 * k_gib, true, 0, 3 * k_gib, 0);
+  constexpr std::size_t k_ctx_used = std::size_t(512) << 20;
+  const std::size_t floor_3gb = vram::startup_floor_bytes(false, 3 * k_gib - k_ctx_used, 3 * k_gib);
+  const std::size_t avail_3gb = vram::usable_with_floor(3 * k_gib - k_ctx_used, floor_3gb, 3 * k_gib, 0, k_ctx_used);
   const auto plan_4k_3gb = model::plan_upscaler_memory(cfg, 37, 68, 120, 135, 240, avail_3gb, avail_3gb);
   require(plan_4k_3gb.tier == model::UpscalerMemPlan::Tier::tight_slab1_fallback && plan_4k_3gb.slab == 1,
           "3 GiB + 4K 5s triggers tight_slab1_fallback");
