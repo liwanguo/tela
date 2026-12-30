@@ -597,9 +597,9 @@ bool run_latent_upscale_handoff(const model::Options& opts, model::Model& model,
     const std::size_t mapped =
         model.heap.mapped() + model.branch_heap.mapped() + model::controlnet::mapped_bytes(model);
     const std::size_t avail_no_evict =
-        vram::usable_bytes_or_fallback(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, mapped);
+        vram::usable_bytes(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, mapped);
     const std::size_t avail_after_park =
-        vram::usable_bytes_or_fallback(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, 0);
+        vram::usable_bytes(opts.device, mapped + model.arena.capacity(), opts.vram_budget_bytes, 0);
 
     model::UpscaleExecOpts exec{};
     exec.device = opts.device;
