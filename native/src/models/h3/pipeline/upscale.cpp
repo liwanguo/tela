@@ -99,10 +99,13 @@ RefvsrFraming plan_refvsr_framing(int src_frames, int src_w, int src_h, int requ
   const int count = requested_frames > 0 ? std::min(src_frames, requested_frames) : src_frames;
   const int native_frames = std::max(5, engine::round_up_frames(count));
   const bool explicit_wh = spec.width > 0 && spec.height > 0;
-  // Round output dimensions to the same 32-pixel grid as normal upscale, with a small
-  // epsilon to avoid binary-float floor errors (e.g. 1.55 * 480 == 743.9999999999999).
-  const int ow = explicit_wh ? spec.width : round_to_32(double(spec.scale) * double(src_w) + 1e-6);
-  const int oh = explicit_wh ? spec.height : round_to_32(double(spec.scale) * double(src_h) + 1e-6);
+  // Epsilon avoids binary-float floor errors (e.g. 1.55 * 480 == 743.9999999999999 -> 742).
+  const int ow = explicit_wh
+                     ? spec.width
+                     : std::max(2, (int(std::floor(double(spec.scale) * double(src_w) + 1e-6)) / 2) * 2);
+  const int oh = explicit_wh
+                     ? spec.height
+                     : std::max(2, (int(std::floor(double(spec.scale) * double(src_h) + 1e-6)) / 2) * 2);
   const double eff_scale = explicit_wh
                                ? std::max({double(spec.scale), double(ow) / double(src_w), double(oh) / double(src_h)})
                                : double(spec.scale);
