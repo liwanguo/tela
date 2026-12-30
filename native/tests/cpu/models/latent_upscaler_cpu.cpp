@@ -809,9 +809,11 @@ void test_refvsr_probe_autodetect_and_schedule() {
                 s_refvsr_full.mode == model::LatentUpscaleMode::refvsr && s_refvsr_full.refvsr_steps() == 4,
             "spatial_residual upsampler accepts :steps >= 3 for full low-noise redraw");
 
-    model::LatentUpscalerSpec s_refvsr_bad_steps = model::parse_latent_upscaler_spec(
-        "latent-upscaler", "upsampler.safetensors:denoise=0.4:steps=1001");
-    require(!error_of([&] { models::h3::resolve_latent_upscaler_mode(s_refvsr_bad_steps, true); }).empty(),
+    require(!error_of([&] {
+              model::LatentUpscalerSpec bad = model::parse_latent_upscaler_spec(
+                  "latent-upscaler", "upsampler.safetensors:denoise=0.4:steps=1001");
+              models::h3::resolve_latent_upscaler_mode(bad, true);
+            }).empty(),
             "spatial_residual upsampler rejects :steps > 1000");
 
     model::LatentUpscalerSpec s_split =
